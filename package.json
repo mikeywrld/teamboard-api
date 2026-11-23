@@ -1,21 +1,27 @@
 {
   "name": "teamboard-api",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=24"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
     "dev": "node --watch --env-file-if-exists=.env src/index.js",
     "test": "node --test",
-    "db:check": "node --env-file-if-exists=.env scripts/check-db.js"
+    "db:check": "node --env-file-if-exists=.env scripts/check-db.js",
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.js",
+    "db:seed": "node --env-file-if-exists=.env scripts/seed.js"
   },
   "dependencies": {
-    "express": "^5.1.0",
+    "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.14.0",
     "sequelize": "^6.37.7",
-    "mysql2": "^3.14.0"
+    "socket.io": "^4.8.1",
+    "validator": "^13.12.0"
   }
 }

@@ -1,0 +1,308 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { Duplex } from 'node:stream';
+import { createApp } from '../src/app.js';
+
+function invokeExpress(app, fullPath, { method = 'GET', headers = {}, body = undefined } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new Duplex({
+      read() {},
+      write(_chunk, _enc, cb) {
+        cb();
+      }
+    });
+    socket.remoteAddress = '127.0.0.1';
+
+    const req = new http.IncomingMessage(socket);
+    req.method = method.toUpperCase();
+    req.url = fullPath;
+    req.headers = Object.fromEntries(
+      Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)])
+    );
+
+    const bodyBuffer =
+      body !== undefined
+        ? Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')
+        : null;
+    if (bodyBuffer) {
+      req.headers['content-length'] = String(bodyBuffer.length);
+    }
+
+    const res = new http.ServerResponse(req);
+    const chunks = [];
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+
+    res.write = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      return origWrite(chunk, encoding, cb);
+    };
+    res.end = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      origEnd(chunk, encoding, cb);
+      const rawBuffer = Buffer.concat(chunks);
+      const rawStr = rawBuffer.toString('utf8');
+      const splitIdx = rawStr.indexOf('\r\n\r\n');
+      const bodyText = splitIdx >= 0 ? rawStr.slice(splitIdx + 4) : rawStr;
+      let json = null;
+      try {
+        json = bodyText ? JSON.parse(bodyText) : null;
+      } catch (_e) {
+        json = null;
+      }
+      const resHeaders = res.getHeaders();
+      resolve({
+        status: res.statusCode,
+        json,
+        text: bodyText,
+        headers: {
+          get(name) {
+            const val = resHeaders[name.toLowerCase()];
+            return Array.isArray(val) ? val.join(', ') : val ?? null;
+          }
+        }
+      });
+    };
+
+    try {
+      app.handle(req, res);
+      if (bodyBuffer) {
+        req.push(bodyBuffer);
+      }
+      req.push(null);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
+  const app = createApp({
+    clientUrl: 'http://localhost:5173',
+    storage: ':memory:',
+    seedDemo: false
+  });
+  t.after(async () => {
+    await app.get('models').sequelize.close();
+  });
+
+  async function request(path, { method = 'GET', token = null, body = undefined, headers = {} } = {}) {
+    const reqHeaders = { ...headers };
+    if (token) reqHeaders.Authorization = `Bearer ${token}`;
+    if (body !== undefined) reqHeaders['Content-Type'] = 'application/json';
+    return invokeExpress(app, `/api/v1${path}`, { method, headers: reqHeaders, body });
+  }
+
+  // T9: Untrusted CORS origin returns 403 CORS_FORBIDDEN
+  const untrustedCors = await request('/health', {
+    headers: { Origin: 'https://malicious.example.com' }
+  });
+  assert.equal(untrustedCors.status, 403);
+  assert.equal(untrustedCors.json.error.code, 'CORS_FORBIDDEN');
+
+  // 1. Register Owner (Long)
+  const regOwner = await request('/auth/register', {
+    method: 'POST',
+    body: { name: 'Long Owner', email: 'long@example.test', password: 'password123' }
+  });
+  assert.equal(regOwner.status, 201);
+  assert.equal(regOwner.json.email, 'long@example.test');
+  assert.ok(regOwner.json.token);
+
+  // T1: Duplicate email returns 409 EMAIL_EXISTS
+  const dupReg = await request('/auth/register', {
+    method: 'POST',
+    body: { name: 'Duplicate', email: 'long@example.test', password: 'password123' }
+  });
+  assert.equal(dupReg.status, 409);
+  assert.equal(dupReg.json.error.code, 'EMAIL_EXISTS');
+
+  // T2: Wrong password returns 401 UNAUTHORIZED without leaking email existence
+  const wrongPass = await request('/auth/login', {
+    method: 'POST',
+    body: { email: 'long@example.test', password: 'wrongpassword' }
+  });
+  assert.equal(wrongPass.status, 401);
+  assert.equal(wrongPass.json.error.code, 'UNAUTHORIZED');
+
+  const unknownEmail = await request('/auth/login', {
+    method: 'POST',
+    body: { email: 'nobody@example.test', password: 'wrongpassword' }
+  });
+  assert.equal(unknownEmail.status, 401);
+  assert.equal(unknownEmail.json.error.message, wrongPass.json.error.message);
+
+  // Login Owner
+  const loginOwner = await request('/auth/login', {
+    method: 'POST',
+    body: { email: 'long@example.test', password: 'password123' }
+  });
+  assert.equal(loginOwner.status, 200);
+  const ownerToken = loginOwner.json.token;
+
+  // T3: Protected route without token returns 401
+  const noToken = await request('/projects');
+  assert.equal(noToken.status, 401);
+  assert.equal(noToken.json.error.code, 'UNAUTHORIZED');
+
+  // GET /auth/me
+  const meRes = await request('/auth/me', { token: ownerToken });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.json.email, 'long@example.test');
+
+  // Register Member (Minh) & Outsider (Stranger)
+  const regMember = await request('/auth/register', {
+    method: 'POST',
+    body: { name: 'Minh Member', email: 'minh@example.test', password: 'password123' }
+  });
+  const memberToken = regMember.json.token;
+  const memberId = regMember.json.id;
+
+  const regOutsider = await request('/auth/register', {
+    method: 'POST',
+    body: { name: 'Outsider', email: 'outsider@example.test', password: 'password123' }
+  });
+  const outsiderToken = regOutsider.json.token;
+
+  // Create Project (F2)
+  const createProj = await request('/projects', {
+    method: 'POST',
+    token: ownerToken,
+    body: { name: 'TeamBoard Sprint 1', description: 'Kanban board test' }
+  });
+  assert.equal(createProj.status, 201);
+  assert.ok(createProj.json.joinCode);
+  const projectId = createProj.json.id;
+  const joinCode = createProj.json.joinCode;
+
+  // Member joins with joinCode (F2) - idempotent
+  const joinRes1 = await request('/projects/join', {
+    method: 'POST',
+    token: memberToken,
+    body: { joinCode }
+  });
+  assert.equal(joinRes1.status, 200);
+  assert.equal(joinRes1.json.role, 'member');
+
+  const joinRes2 = await request('/projects/join', {
+    method: 'POST',
+    token: memberToken,
+    body: { joinCode }
+  });
+  assert.equal(joinRes2.status, 200);
+
+  // Members list has 2 members
+  const membersRes = await request(`/projects/${projectId}/members`, { token: ownerToken });
+  assert.equal(membersRes.status, 200);
+  assert.equal(membersRes.json.length, 2);
+
+  // T5: Creating task without title returns 400 VALIDATION_ERROR
+  const emptyTitleTask = await request(`/projects/${projectId}/tasks`, {
+    method: 'POST',
+    token: ownerToken,
+    body: { title: '   ', priority: 'high' }
+  });
+  assert.equal(emptyTitleTask.status, 400);
+  assert.equal(emptyTitleTask.json.error.code, 'VALIDATION_ERROR');
+
+  // Create valid tasks (F3)
+  const task1Res = await request(`/projects/${projectId}/tasks`, {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      title: 'Implement Kanban Drag and Drop',
+      description: 'Allow moving tasks across 4 columns',
+      priority: 'high',
+      dueDate: '2026-11-20',
+      assigneeId: memberId
+    }
+  });
+  assert.equal(task1Res.status, 201);
+  const task1Id = task1Res.json.id;
+  assert.equal(task1Res.json.status, 'todo');
+
+  const task2Res = await request(`/projects/${projectId}/tasks`, {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      title: 'Write API Docs',
+      description: 'Document all 20 endpoints',
+      priority: 'medium',
+      dueDate: '2026-11-25'
+    }
+  });
+  assert.equal(task2Res.status, 201);
+
+  // T4: Outsider accessing project task receives 403 FORBIDDEN
+  const outsiderTask = await request(`/tasks/${task1Id}`, { token: outsiderToken });
+  assert.equal(outsiderTask.status, 403);
+  assert.equal(outsiderTask.json.error.code, 'FORBIDDEN');
+
+  // T6: Move task to Done and reload -> persists status and records activity log
+  const moveRes = await request(`/tasks/${task1Id}/status`, {
+    method: 'PATCH',
+    token: memberToken,
+    body: { status: 'done' }
+  });
+  assert.equal(moveRes.status, 200);
+  assert.equal(moveRes.json.status, 'done');
+
+  const reloadTask = await request(`/tasks/${task1Id}`, { token: ownerToken });
+  assert.equal(reloadTask.status, 200);
+  assert.equal(reloadTask.json.status, 'done');
+
+  const activitiesRes = await request(`/projects/${projectId}/activities`, { token: ownerToken });
+  assert.equal(activitiesRes.status, 200);
+  assert.ok(activitiesRes.json.some((a) => a.action === 'task_moved' && a.detail === 'todo -> done'));
+
+  // T7: Filter by assignee, keyword q, and pagination
+  const filteredTasks = await request(
+    `/projects/${projectId}/tasks?assignee=${memberId}&q=Kanban&page=1&per-page=10`,
+    { token: ownerToken }
+  );
+  assert.equal(filteredTasks.status, 200);
+  assert.equal(filteredTasks.json.total, 1);
+  assert.equal(filteredTasks.json.items[0].id, task1Id);
+
+  // F7: Add and list comments
+  const commentRes = await request(`/tasks/${task1Id}/comments`, {
+    method: 'POST',
+    token: memberToken,
+    body: { content: 'Finished moving to Done!' }
+  });
+  assert.equal(commentRes.status, 201);
+
+  const listComments = await request(`/tasks/${task1Id}/comments`, { token: ownerToken });
+  assert.equal(listComments.status, 200);
+  assert.equal(listComments.json.length, 1);
+  assert.equal(listComments.json[0].content, 'Finished moving to Done!');
+
+  // F9 & F13: Contribution stats JSON and CSV export
+  const statsRes = await request(`/projects/${projectId}/stats`, { token: ownerToken });
+  assert.equal(statsRes.status, 200);
+  const memberStat = statsRes.json.members.find((m) => m.userId === memberId);
+  assert.equal(memberStat.assignedTasks, 1);
+  assert.equal(memberStat.completedTasks, 1);
+  assert.equal(memberStat.commentCount, 1);
+
+  const csvRes = await request(`/projects/${projectId}/stats?format=csv`, { token: ownerToken });
+  assert.equal(csvRes.status, 200);
+  assert.match(csvRes.headers.get('content-type'), /text\/csv/);
+  assert.match(csvRes.text, /Minh Member/);
+
+  // PUT /tasks/:id & DELETE /tasks/:id
+  const updateRes = await request(`/tasks/${task2Res.json.id}`, {
+    method: 'PUT',
+    token: ownerToken,
+    body: { title: 'Write Complete API Docs', priority: 'high' }
+  });
+  assert.equal(updateRes.status, 200);
+  assert.equal(updateRes.json.title, 'Write Complete API Docs');
+
+  const delTaskRes = await request(`/tasks/${task2Res.json.id}`, {
+    method: 'DELETE',
+    token: ownerToken
+  });
+  assert.equal(delTaskRes.status, 204);
+});
