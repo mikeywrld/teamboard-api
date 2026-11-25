@@ -1,73 +1,78 @@
-import { DataTypes } from 'sequelize';
+export function createTaskCollection(db, getNextId) {
+  const collection = db.collection('tasks');
 
-export function defineTask(sequelize) {
-  return sequelize.define(
-    'Task',
-    {
-      id: {
-        type: DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-      },
-      projectId: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-        field: 'project_id'
-      },
-      title: {
-        type: DataTypes.STRING(120),
-        allowNull: false
-      },
-      description: {
-        type: DataTypes.TEXT,
-        allowNull: true
-      },
-      status: {
-        type: DataTypes.ENUM('todo', 'doing', 'review', 'done'),
-        allowNull: false,
-        defaultValue: 'todo'
-      },
-      priority: {
-        type: DataTypes.ENUM('low', 'medium', 'high'),
-        allowNull: false,
-        defaultValue: 'medium'
-      },
-      dueDate: {
-        type: DataTypes.DATEONLY,
-        allowNull: true,
-        field: 'due_date'
-      },
-      assigneeId: {
-        type: DataTypes.INTEGER,
-        allowNull: true,
-        field: 'assignee_id'
-      },
-      createdBy: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-        field: 'created_by'
-      },
-      createdAt: {
-        type: DataTypes.DATE,
-        allowNull: false,
-        defaultValue: DataTypes.NOW,
-        field: 'created_at'
-      },
-      updatedAt: {
-        type: DataTypes.DATE,
-        allowNull: false,
-        defaultValue: DataTypes.NOW,
-        field: 'updated_at'
-      }
+  return {
+    collection,
+    async ensureIndexes() {
+      await collection.createIndex({ id: 1 }, { unique: true });
+      await collection.createIndex({ projectId: 1, status: 1 });
+      await collection.createIndex({ projectId: 1, assigneeId: 1 });
     },
-    {
-      tableName: 'tasks',
-      timestamps: true,
-      underscored: true,
-      indexes: [
-        { fields: ['project_id', 'status'] },
-        { fields: ['project_id', 'assignee_id'] }
-      ]
+    async findById(id) {
+      return collection.findOne({ id: Number(id) });
+    },
+    async findByIds(ids = []) {
+      const numericIds = [...new Set(ids.filter(Boolean).map(Number))];
+      if (numericIds.length === 0) return [];
+      return collection.find({ id: { $in: numericIds } }).toArray();
+    },
+    async findByProject(projectId) {
+      return collection.find({ projectId: Number(projectId) }).toArray();
+    },
+    async query(filter = {}, { sortSpec = { createdAt: -1, id: -1 }, offset = 0, limit = 50 } = {}) {
+      const [items, total] = await Promise.all([
+        collection.find(filter).sort(sortSpec).skip(offset).limit(limit).toArray(),
+        collection.countDocuments(filter)
+      ]);
+      return { items, total };
+    },
+    async count(filter = {}) {
+      return collection.countDocuments(filter);
+    },
+    async create({
+      projectId,
+      title,
+      description = null,
+      status = 'todo',
+      priority = 'medium',
+      dueDate = null,
+      assigneeId = null,
+      createdBy,
+      createdAt = new Date(),
+      updatedAt = new Date()
+    }) {
+      const id = await getNextId('tasks');
+      const doc = {
+        id,
+        projectId: Number(projectId),
+        title,
+        description,
+        status,
+        priority,
+        dueDate: dueDate || null,
+        assigneeId: assigneeId !== null && assigneeId !== undefined ? Number(assigneeId) : null,
+        createdBy: Number(createdBy),
+        createdAt,
+        updatedAt
+      };
+      await collection.insertOne(doc);
+      return doc;
+    },
+    async updateById(id, updates) {
+      return collection.findOneAndUpdate(
+        { id: Number(id) },
+        { $set: { ...updates, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      );
+    },
+    async deleteById(id) {
+      return collection.deleteOne({ id: Number(id) });
+    },
+    async deleteByProject(projectId) {
+      return collection.deleteMany({ projectId: Number(projectId) });
+    },
+    async deleteAll() {
+      return collection.deleteMany({});
     }
-  );
+  };
 }

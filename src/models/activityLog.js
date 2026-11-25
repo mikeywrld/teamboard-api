@@ -1,49 +1,54 @@
-import { DataTypes } from 'sequelize';
+export function createActivityLogCollection(db, getNextId) {
+  const collection = db.collection('activity_logs');
 
-export function defineActivityLog(sequelize) {
-  return sequelize.define(
-    'ActivityLog',
-    {
-      id: {
-        type: DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-      },
-      projectId: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-        field: 'project_id'
-      },
-      userId: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-        field: 'user_id'
-      },
-      taskId: {
-        type: DataTypes.INTEGER,
-        allowNull: true,
-        field: 'task_id'
-      },
-      action: {
-        type: DataTypes.STRING(60),
-        allowNull: false
-      },
-      detail: {
-        type: DataTypes.TEXT,
-        allowNull: true
-      },
-      createdAt: {
-        type: DataTypes.DATE,
-        allowNull: false,
-        defaultValue: DataTypes.NOW,
-        field: 'created_at'
-      }
+  return {
+    collection,
+    async ensureIndexes() {
+      await collection.createIndex({ id: 1 }, { unique: true });
+      await collection.createIndex({ projectId: 1, createdAt: -1 });
     },
-    {
-      tableName: 'activity_logs',
-      timestamps: false,
-      underscored: true,
-      indexes: [{ fields: ['project_id', 'created_at'] }]
+    async findByProject(projectId, limit = 50) {
+      return collection
+        .find({ projectId: Number(projectId) })
+        .sort({ createdAt: -1, id: -1 })
+        .limit(limit)
+        .toArray();
+    },
+    async findAllByProject(projectId) {
+      return collection.find({ projectId: Number(projectId) }).toArray();
+    },
+    async create({ projectId, userId, taskId = null, action, detail = null, createdAt = new Date() }) {
+      const id = await getNextId('activity_logs');
+      const doc = {
+        id,
+        projectId: Number(projectId),
+        userId: Number(userId),
+        taskId: taskId !== null && taskId !== undefined ? Number(taskId) : null,
+        action,
+        detail,
+        createdAt
+      };
+      await collection.insertOne(doc);
+      return doc;
+    },
+    async bulkCreate(items = []) {
+      const results = [];
+      for (const item of items) {
+        results.push(await this.create(item));
+      }
+      return results;
+    },
+    async clearTaskRef(taskId) {
+      return collection.updateMany(
+        { taskId: Number(taskId) },
+        { $set: { taskId: null } }
+      );
+    },
+    async deleteByProject(projectId) {
+      return collection.deleteMany({ projectId: Number(projectId) });
+    },
+    async deleteAll() {
+      return collection.deleteMany({});
     }
-  );
+  };
 }

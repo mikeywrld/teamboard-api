@@ -17,7 +17,7 @@ export function signUserToken(user) {
   );
 }
 
-export function createAuthMiddleware(models) {
+export function createAuthMiddleware(getModels) {
   return async function authMiddleware(req, _res, next) {
     try {
       const header = req.headers.authorization || '';
@@ -36,8 +36,9 @@ export function createAuthMiddleware(models) {
         throw createError(401, 'UNAUTHORIZED', 'Invalid or expired authorization token');
       }
 
+      const models = getModels();
       const userId = Number(payload.sub);
-      const user = await models.User.findByPk(userId);
+      const user = await models.User.findById(userId);
       if (!user) {
         throw createError(401, 'UNAUTHORIZED', 'User account no longer exists');
       }
@@ -60,16 +61,11 @@ export async function requireProjectMember(models, projectId, userId) {
   if (!Number.isInteger(numericProjectId) || numericProjectId <= 0) {
     throw createError(404, 'PROJECT_NOT_FOUND', 'Project not found');
   }
-  const project = await models.Project.findByPk(numericProjectId);
+  const project = await models.Project.findById(numericProjectId);
   if (!project) {
     throw createError(404, 'PROJECT_NOT_FOUND', 'Project not found');
   }
-  const membership = await models.ProjectMember.findOne({
-    where: {
-      projectId: numericProjectId,
-      userId: Number(userId)
-    }
-  });
+  const membership = await models.ProjectMember.findOne(numericProjectId, Number(userId));
   if (!membership) {
     throw createError(403, 'FORBIDDEN', 'You are not a member of this project');
   }

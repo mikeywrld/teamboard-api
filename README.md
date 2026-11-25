@@ -1,26 +1,26 @@
 # TeamBoard API
 
-Express 5 + Sequelize (MySQL / local SQLite fallback) + JWT + Socket.IO RESTful API for **TeamBoard: A Kanban-based Project Management Web App for Student Teams** (MSIS207). Requires Node.js 24.x+ and npm.
+Express 5 + Official `mongodb` Node.js Driver (MongoDB Atlas) + JWT + Socket.IO RESTful API for **TeamBoard: A Kanban-based Project Management Web App for Student Teams** (MSIS207). Requires Node.js 24.x+ and npm.
 
 ## Design progress
 
-- [Database ERD](docs/api-design/01_ERD.md)
+- [MongoDB Collection & Schema Design](docs/api-design/01_ERD.md)
 - [REST API contract](docs/api-design/02_API_Contract.md)
 - [Postman collection](docs/api-design/TeamBoard.postman_collection.json)
-- [MySQL DDL Schema](sql/schema.sql)
 
 ## Quick Start
 
 ```powershell
 npm ci
 Copy-Item .env.example .env
+# Điền MONGODB_URI của MongoDB Atlas vào .env rồi kiểm tra & seed:
+npm run db:check
 npm run db:seed
 npm run dev
 ```
 
 Open `http://localhost:3000/`, `http://localhost:3000/api/v1/health`, and `http://localhost:3000/api/v1/docs`.
 Run `npm test` for HTTP, CORS, authentication, project, task, comment, and stats integration tests (`T1`–`T9`).
-Set the `DB_*` values in `.env` and run `npm run db:check` to verify an existing MySQL database. When MySQL credentials are not yet configured locally, development mode automatically falls back to local SQLite (`data/teamboard.sqlite`) via Sequelize and Node's built-in `node:sqlite`.
 
 ## Repository Structure
 
@@ -32,12 +32,9 @@ teamboard-api/
     TeamBoard.postman_collection.json
   scripts/
     check-db.js
-    migrate.js
     seed.js
-  sql/
-    schema.sql
   src/
-    config/ (db.js, sqliteDialect.js)
+    config/ (db.js, memoryMongo.js)
     models/ (user.js, project.js, projectMember.js, task.js, comment.js, activityLog.js, index.js)
     routes/ (auth.js, projects.js, tasks.js, comments.js, docs.js)
     middleware/ (auth.js, validate.js, errorHandler.js)
@@ -48,6 +45,7 @@ teamboard-api/
     health.test.js
     api.test.js
   .env.example
+  render.yaml
 ```
 
 ## Endpoints (`/api/v1`)
@@ -84,9 +82,20 @@ teamboard-api/
 
 - **Demo Join Codes**: `TB-MSIS207`, `TB-DEMO05`
 
-## Render Deployment
+## Render + MongoDB Atlas Deployment
 
-Import this repository as a Node web service. Root directory: leave blank. Build: `npm ci`. Start: `npm start`. Health path: `/api/v1/health`. Set `NODE_VERSION=24`, `NODE_ENV=production`, `JWT_SECRET`, `DB_*`, and `CLIENT_URL` to the exact Vercel origin without a trailing slash. `render.yaml` provides the Blueprint settings.
+Import this repository on Render as a Node Web Service:
+- Build Command: `npm ci`
+- Start Command: `npm start`
+- Health Check Path: `/api/v1/health`
+- Environment Variables:
+  - `NODE_VERSION=24`
+  - `NODE_ENV=production`
+  - `MONGODB_URI` = MongoDB Atlas SRV connection string (`mongodb+srv://...`)
+  - `MONGODB_DB=teamboard`
+  - `JWT_SECRET` = secret key for signing JWTs
+  - `SEED_DEMO=true` (seeds demo account on first boot if DB is empty)
+  - `CLIENT_URL` = exact Vercel frontend URL (without trailing slash)
 
 - Repository: [teamboard-api](https://github.com/mikeywrld/teamboard-api)
 - Live API URL: Pending deployment

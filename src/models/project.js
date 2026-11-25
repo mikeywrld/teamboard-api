@@ -1,44 +1,42 @@
-import { DataTypes } from 'sequelize';
+export function createProjectCollection(db, getNextId) {
+  const collection = db.collection('projects');
 
-export function defineProject(sequelize) {
-  return sequelize.define(
-    'Project',
-    {
-      id: {
-        type: DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-      },
-      name: {
-        type: DataTypes.STRING(120),
-        allowNull: false
-      },
-      description: {
-        type: DataTypes.TEXT,
-        allowNull: true
-      },
-      joinCode: {
-        type: DataTypes.STRING(20),
-        allowNull: false,
-        unique: true,
-        field: 'join_code'
-      },
-      ownerId: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-        field: 'owner_id'
-      },
-      createdAt: {
-        type: DataTypes.DATE,
-        allowNull: false,
-        defaultValue: DataTypes.NOW,
-        field: 'created_at'
-      }
+  return {
+    collection,
+    async ensureIndexes() {
+      await collection.createIndex({ id: 1 }, { unique: true });
+      await collection.createIndex({ joinCode: 1 }, { unique: true });
+      await collection.createIndex({ ownerId: 1 });
     },
-    {
-      tableName: 'projects',
-      timestamps: false,
-      underscored: true
+    async findById(id) {
+      return collection.findOne({ id: Number(id) });
+    },
+    async findByJoinCode(joinCode) {
+      return collection.findOne({ joinCode: String(joinCode).toUpperCase() });
+    },
+    async findByIds(ids = []) {
+      const numericIds = [...new Set(ids.map(Number))];
+      if (numericIds.length === 0) return [];
+      return collection.find({ id: { $in: numericIds } }).toArray();
+    },
+    async create({ name, description = null, joinCode, ownerId, createdAt = new Date() }) {
+      const id = await getNextId('projects');
+      const doc = {
+        id,
+        name,
+        description,
+        joinCode: String(joinCode).toUpperCase(),
+        ownerId: Number(ownerId),
+        createdAt
+      };
+      await collection.insertOne(doc);
+      return doc;
+    },
+    async deleteById(id) {
+      return collection.deleteOne({ id: Number(id) });
+    },
+    async deleteAll() {
+      return collection.deleteMany({});
     }
-  );
+  };
 }

@@ -1,59 +1,58 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { Sequelize } from 'sequelize';
-import { nodeSqliteDialectModule } from './sqliteDialect.js';
+import { MongoClient } from 'mongodb';
+import { createMemoryMongoDb } from './memoryMongo.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLACEHOLDER_URI = 'replace_with_your_mongodb_atlas_uri';
 
-/**
- * Strict MySQL database instance used by scripts/check-db.js and production MySQL deployments.
- */
-export function createDatabase() {
-  for (const key of ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD']) {
-    if (!process.env[key] || process.env[key] === 'replace_with_your_local_password') {
-      throw new Error(`${key} is required`);
-    }
-  }
-  return new Sequelize(process.env.DB_NAME, process.env.DB_USER, process.env.DB_PASSWORD, {
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT || 3306),
-    dialect: 'mysql',
-    logging: false,
-    dialectOptions: {
-      connectTimeout: 10000,
-      ...(process.env.DB_SSL === 'true' ? { ssl: { rejectUnauthorized: true } } : {})
-    },
-    pool: { max: 5, min: 0, acquire: 15000, idle: 10000 }
-  });
+export function hasConfiguredMongoUri(uri = process.env.MONGODB_URI) {
+  return Boolean(
+    uri &&
+      uri.trim() &&
+      uri.trim() !== PLACEHOLDER_URI &&
+      !uri.includes('<db_password>')
+  );
 }
 
 /**
- * Creates a Sequelize instance for runtime:
- * - Uses MySQL when DB_DIALECT=mysql or when valid MySQL credentials are configured.
- * - Falls back to local SQLite (via Node's built-in node:sqlite) in development/test when MySQL is not configured.
+ * Connects strictly to a real MongoDB cluster/server (used by scripts/check-db.js and production).
  */
-export function createAppDatabase({ storage } = {}) {
-  const dialect = (process.env.DB_DIALECT || '').toLowerCase();
-  const hasMysqlCreds =
-    process.env.DB_HOST &&
-    process.env.DB_NAME &&
-    process.env.DB_USER &&
-    process.env.DB_PASSWORD &&
-    process.env.DB_PASSWORD !== 'replace_with_your_local_password';
-
-  if (dialect === 'mysql' || (dialect !== 'sqlite' && hasMysqlCreds && !storage)) {
-    return createDatabase();
+export async function connectMongoDatabase(
+  uri = process.env.MONGODB_URI,
+  dbName = process.env.MONGODB_DB || 'teamboard'
+) {
+  if (!hasConfiguredMongoUri(uri)) {
+    throw new Error(
+      'MONGODB_URI is required (set your MongoDB Atlas connection string in .env)'
+    );
   }
 
-  const defaultStorage =
-    process.env.DB_STORAGE ||
-    path.resolve(__dirname, '../../data/teamboard.sqlite');
-
-  return new Sequelize({
-    dialect: 'sqlite',
-    dialectModule: nodeSqliteDialectModule,
-    storage: storage || defaultStorage,
-    logging: false,
-    pool: { max: 1, min: 1, idle: Infinity }
+  const client = new MongoClient(uri, {
+    serverSelectionTimeoutMS: 10000
   });
+  await client.connect();
+  const db = client.db(dbName);
+  await db.command({ ping: 1 });
+  return { client, db, dialect: 'mongodb' };
+}
+
+/**
+ * Connects to MongoDB when MONGODB_URI is configured.
+ * In local dev/tests before MONGODB_URI is configured (or when memory=true), falls back to in-memory collections.
+ */
+export async function connectAppDatabase({ memory = false } = {}) {
+  if (process.env.NODE_ENV === 'production' && !memory) {
+    return connectMongoDatabase();
+  }
+
+  if (!memory && hasConfiguredMongoUri()) {
+    return connectMongoDatabase();
+  }
+
+  const db = createMemoryMongoDb();
+  return {
+    client: {
+      async close() {}
+    },
+    db,
+    dialect: 'mongodb-memory'
+  };
 }

@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { Op } from 'sequelize';
 import { createError } from '../middleware/errorHandler.js';
 import { requireProjectMember } from '../middleware/auth.js';
 import {
@@ -24,67 +23,96 @@ function generateJoinCode() {
 async function createUniqueJoinCode(models) {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const code = generateJoinCode();
-    const existing = await models.Project.findOne({ where: { joinCode: code } });
+    const existing = await models.Project.findByJoinCode(code);
     if (!existing) return code;
   }
   return `TB-${Date.now().toString(36).toUpperCase()}`;
 }
 
-export function serializeTask(taskInstance) {
-  const plain = typeof taskInstance.toJSON === 'function' ? taskInstance.toJSON() : taskInstance;
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function serializeTask(task, { assignee = null, creator = null, commentCount = 0 } = {}) {
   return {
-    id: plain.id,
-    projectId: plain.projectId,
-    title: plain.title,
-    description: plain.description,
-    status: plain.status,
-    priority: plain.priority,
-    dueDate: plain.dueDate || null,
-    dueAlert: computeDueAlert(plain.dueDate, plain.status),
-    assigneeId: plain.assigneeId ?? null,
-    assignee: plain.assignee
-      ? { id: plain.assignee.id, name: plain.assignee.name, email: plain.assignee.email }
+    id: task.id,
+    projectId: task.projectId,
+    title: task.title,
+    description: task.description,
+    status: task.status,
+    priority: task.priority,
+    dueDate: task.dueDate || null,
+    dueAlert: computeDueAlert(task.dueDate, task.status),
+    assigneeId: task.assigneeId ?? null,
+    assignee: assignee
+      ? { id: assignee.id, name: assignee.name, email: assignee.email }
       : null,
-    createdBy: plain.createdBy,
-    creator: plain.creator
-      ? { id: plain.creator.id, name: plain.creator.name, email: plain.creator.email }
+    createdBy: task.createdBy,
+    creator: creator
+      ? { id: creator.id, name: creator.name, email: creator.email }
       : null,
-    commentCount: Array.isArray(plain.comments)
-      ? plain.comments.length
-      : Number(plain.commentCount || 0),
-    createdAt: plain.createdAt,
-    updatedAt: plain.updatedAt
+    commentCount: Number(commentCount || 0),
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt
   };
 }
 
-export function createProjectsRouter({ models, authMiddleware, getIo }) {
+export async function hydrateTasks(models, tasks = []) {
+  if (tasks.length === 0) return [];
+  const userIds = [
+    ...tasks.map((t) => t.assigneeId).filter(Boolean),
+    ...tasks.map((t) => t.createdBy).filter(Boolean)
+  ];
+  const taskIds = tasks.map((t) => t.id);
+
+  const [users, comments] = await Promise.all([
+    models.User.findByIds(userIds),
+    models.Comment.findByTaskIds(taskIds)
+  ]);
+
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const commentCounts = new Map();
+  for (const c of comments) {
+    commentCounts.set(c.taskId, (commentCounts.get(c.taskId) || 0) + 1);
+  }
+
+  return tasks.map((t) =>
+    serializeTask(t, {
+      assignee: t.assigneeId ? userMap.get(t.assigneeId) || null : null,
+      creator: userMap.get(t.createdBy) || null,
+      commentCount: commentCounts.get(t.id) || 0
+    })
+  );
+}
+
+export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
   const router = Router();
   router.use(authMiddleware);
 
   // GET /api/v1/projects
   router.get('/', async (req, res, next) => {
     try {
-      const memberships = await models.ProjectMember.findAll({
-        where: { userId: req.user.id },
-        include: [
-          {
-            model: models.Project,
-            as: 'project',
-            include: [{ model: models.User, as: 'owner', attributes: ['id', 'name', 'email'] }]
-          }
-        ],
-        order: [['joinedAt', 'DESC']]
-      });
+      const models = getModels();
+      const memberships = await models.ProjectMember.findByUser(req.user.id);
+      if (memberships.length === 0) {
+        return res.status(200).json([]);
+      }
+
+      const projects = await models.Project.findByIds(memberships.map((m) => m.projectId));
+      const projectMap = new Map(projects.map((p) => [p.id, p]));
+      const owners = await models.User.findByIds(projects.map((p) => p.ownerId));
+      const ownerMap = new Map(owners.map((u) => [u.id, u]));
 
       const items = await Promise.all(
         memberships
-          .filter((m) => m.project)
+          .filter((m) => projectMap.has(m.projectId))
           .map(async (m) => {
-            const p = m.project;
+            const p = projectMap.get(m.projectId);
+            const owner = ownerMap.get(p.ownerId);
             const [memberCount, taskCount, doneCount] = await Promise.all([
-              models.ProjectMember.count({ where: { projectId: p.id } }),
-              models.Task.count({ where: { projectId: p.id } }),
-              models.Task.count({ where: { projectId: p.id, status: 'done' } })
+              models.ProjectMember.countByProject(p.id),
+              models.Task.count({ projectId: p.id }),
+              models.Task.count({ projectId: p.id, status: 'done' })
             ]);
             return {
               id: p.id,
@@ -92,9 +120,7 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
               description: p.description,
               joinCode: p.joinCode,
               ownerId: p.ownerId,
-              owner: p.owner
-                ? { id: p.owner.id, name: p.owner.name, email: p.owner.email }
-                : null,
+              owner: owner ? { id: owner.id, name: owner.name, email: owner.email } : null,
               role: m.role,
               joinedAt: m.joinedAt,
               memberCount,
@@ -114,58 +140,45 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // POST /api/v1/projects
   router.post('/', async (req, res, next) => {
     try {
+      const models = getModels();
       const { name, description } = validateProjectInput(req.body);
       const joinCode = await createUniqueJoinCode(models);
-      const t = await models.sequelize.transaction();
-      try {
-        const project = await models.Project.create(
-          {
-            name,
-            description,
-            joinCode,
-            ownerId: req.user.id,
-            createdAt: new Date()
-          },
-          { transaction: t }
-        );
 
-        await models.ProjectMember.create(
-          {
-            projectId: project.id,
-            userId: req.user.id,
-            role: 'owner',
-            joinedAt: new Date()
-          },
-          { transaction: t }
-        );
+      const project = await models.Project.create({
+        name,
+        description,
+        joinCode,
+        ownerId: req.user.id,
+        createdAt: new Date()
+      });
 
-        await logActivity(models, {
-          projectId: project.id,
-          userId: req.user.id,
-          action: 'project_created',
-          detail: `Created project "${project.name}"`,
-          transaction: t
-        });
+      await models.ProjectMember.create({
+        projectId: project.id,
+        userId: req.user.id,
+        role: 'owner',
+        joinedAt: new Date()
+      });
 
-        await t.commit();
+      await logActivity(models, {
+        projectId: project.id,
+        userId: req.user.id,
+        action: 'project_created',
+        detail: `Created project "${project.name}"`
+      });
 
-        res.status(201).json({
-          id: project.id,
-          name: project.name,
-          description: project.description,
-          joinCode: project.joinCode,
-          ownerId: project.ownerId,
-          owner: { id: req.user.id, name: req.user.name, email: req.user.email },
-          role: 'owner',
-          memberCount: 1,
-          taskCount: 0,
-          doneCount: 0,
-          createdAt: project.createdAt
-        });
-      } catch (innerErr) {
-        await t.rollback();
-        throw innerErr;
-      }
+      res.status(201).json({
+        id: project.id,
+        name: project.name,
+        description: project.description,
+        joinCode: project.joinCode,
+        ownerId: project.ownerId,
+        owner: { id: req.user.id, name: req.user.name, email: req.user.email },
+        role: 'owner',
+        memberCount: 1,
+        taskCount: 0,
+        doneCount: 0,
+        createdAt: project.createdAt
+      });
     } catch (err) {
       next(err);
     }
@@ -174,23 +187,19 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // POST /api/v1/projects/join
   router.post('/join', async (req, res, next) => {
     try {
-      const rawCode = typeof req.body?.joinCode === 'string' ? req.body.joinCode.trim().toUpperCase() : '';
+      const models = getModels();
+      const rawCode =
+        typeof req.body?.joinCode === 'string' ? req.body.joinCode.trim().toUpperCase() : '';
       if (!rawCode) {
         throw createError(400, 'VALIDATION_ERROR', 'joinCode is required');
       }
 
-      const project = await models.Project.findOne({
-        where: { joinCode: rawCode },
-        include: [{ model: models.User, as: 'owner', attributes: ['id', 'name', 'email'] }]
-      });
+      const project = await models.Project.findByJoinCode(rawCode);
       if (!project) {
         throw createError(404, 'PROJECT_NOT_FOUND', 'No project found with that join code');
       }
 
-      let membership = await models.ProjectMember.findOne({
-        where: { projectId: project.id, userId: req.user.id }
-      });
-
+      let membership = await models.ProjectMember.findOne(project.id, req.user.id);
       if (!membership) {
         membership = await models.ProjectMember.create({
           projectId: project.id,
@@ -208,10 +217,11 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
         });
       }
 
-      const [memberCount, taskCount, doneCount] = await Promise.all([
-        models.ProjectMember.count({ where: { projectId: project.id } }),
-        models.Task.count({ where: { projectId: project.id } }),
-        models.Task.count({ where: { projectId: project.id, status: 'done' } })
+      const [owner, memberCount, taskCount, doneCount] = await Promise.all([
+        models.User.findById(project.ownerId),
+        models.ProjectMember.countByProject(project.id),
+        models.Task.count({ projectId: project.id }),
+        models.Task.count({ projectId: project.id, status: 'done' })
       ]);
 
       res.status(200).json({
@@ -220,9 +230,7 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
         description: project.description,
         joinCode: project.joinCode,
         ownerId: project.ownerId,
-        owner: project.owner
-          ? { id: project.owner.id, name: project.owner.name, email: project.owner.email }
-          : null,
+        owner: owner ? { id: owner.id, name: owner.name, email: owner.email } : null,
         role: membership.role,
         joinedAt: membership.joinedAt,
         memberCount,
@@ -238,12 +246,13 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // GET /api/v1/projects/:id
   router.get('/:id', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project, membership } = await requireProjectMember(models, req.params.id, req.user.id);
       const [owner, memberCount, taskCount, doneCount] = await Promise.all([
-        models.User.findByPk(project.ownerId, { attributes: ['id', 'name', 'email'] }),
-        models.ProjectMember.count({ where: { projectId: project.id } }),
-        models.Task.count({ where: { projectId: project.id } }),
-        models.Task.count({ where: { projectId: project.id, status: 'done' } })
+        models.User.findById(project.ownerId),
+        models.ProjectMember.countByProject(project.id),
+        models.Task.count({ projectId: project.id }),
+        models.Task.count({ projectId: project.id, status: 'done' })
       ]);
 
       res.status(200).json({
@@ -268,34 +277,24 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // DELETE /api/v1/projects/:id
   router.delete('/:id', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project, membership } = await requireProjectMember(models, req.params.id, req.user.id);
       if (membership.role !== 'owner' && project.ownerId !== req.user.id) {
         throw createError(403, 'FORBIDDEN', 'Only the project owner can delete this project');
       }
 
-      const t = await models.sequelize.transaction();
-      try {
-        const tasks = await models.Task.findAll({
-          where: { projectId: project.id },
-          attributes: ['id'],
-          transaction: t
-        });
-        const taskIds = tasks.map((task) => task.id);
+      const tasks = await models.Task.findByProject(project.id);
+      const taskIds = tasks.map((t) => t.id);
 
-        if (taskIds.length > 0) {
-          await models.Comment.destroy({ where: { taskId: taskIds }, transaction: t });
-        }
-        await models.ActivityLog.destroy({ where: { projectId: project.id }, transaction: t });
-        await models.Task.destroy({ where: { projectId: project.id }, transaction: t });
-        await models.ProjectMember.destroy({ where: { projectId: project.id }, transaction: t });
-        await project.destroy({ transaction: t });
-
-        await t.commit();
-        res.status(204).send();
-      } catch (innerErr) {
-        await t.rollback();
-        throw innerErr;
+      if (taskIds.length > 0) {
+        await models.Comment.deleteByTaskIds(taskIds);
       }
+      await models.ActivityLog.deleteByProject(project.id);
+      await models.Task.deleteByProject(project.id);
+      await models.ProjectMember.deleteByProject(project.id);
+      await models.Project.deleteById(project.id);
+
+      res.status(204).send();
     } catch (err) {
       next(err);
     }
@@ -304,25 +303,24 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // GET /api/v1/projects/:id/members
   router.get('/:id/members', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project } = await requireProjectMember(models, req.params.id, req.user.id);
-      const members = await models.ProjectMember.findAll({
-        where: { projectId: project.id },
-        include: [{ model: models.User, as: 'user', attributes: ['id', 'name', 'email'] }],
-        order: [
-          ['role', 'ASC'],
-          ['joinedAt', 'ASC']
-        ]
-      });
+      const memberships = await models.ProjectMember.findByProject(project.id);
+      const users = await models.User.findByIds(memberships.map((m) => m.userId));
+      const userMap = new Map(users.map((u) => [u.id, u]));
 
       res.status(200).json(
-        members.map((m) => ({
-          id: m.user?.id ?? m.userId,
-          userId: m.userId,
-          name: m.user?.name ?? 'Unknown',
-          email: m.user?.email ?? '',
-          role: m.role,
-          joinedAt: m.joinedAt
-        }))
+        memberships.map((m) => {
+          const u = userMap.get(m.userId);
+          return {
+            id: u?.id ?? m.userId,
+            userId: m.userId,
+            name: u?.name ?? 'Unknown',
+            email: u?.email ?? '',
+            role: m.role,
+            joinedAt: m.joinedAt
+          };
+        })
       );
     } catch (err) {
       next(err);
@@ -332,16 +330,17 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // GET /api/v1/projects/:id/tasks
   router.get('/:id/tasks', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project } = await requireProjectMember(models, req.params.id, req.user.id);
 
-      const where = { projectId: project.id };
+      const filter = { projectId: project.id };
 
       if (req.query.status) {
         const status = String(req.query.status).toLowerCase();
         if (!VALID_STATUSES.includes(status)) {
           throw createError(400, 'VALIDATION_ERROR', `Invalid status filter: ${status}`);
         }
-        where.status = status;
+        filter.status = status;
       }
 
       if (req.query.priority) {
@@ -349,42 +348,39 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
         if (!VALID_PRIORITIES.includes(priority)) {
           throw createError(400, 'VALIDATION_ERROR', `Invalid priority filter: ${priority}`);
         }
-        where.priority = priority;
+        filter.priority = priority;
       }
 
       if (req.query.assignee !== undefined && req.query.assignee !== '') {
         if (req.query.assignee === 'unassigned') {
-          where.assigneeId = null;
+          filter.assigneeId = null;
         } else {
           const assigneeId = Number(req.query.assignee);
           if (!Number.isInteger(assigneeId) || assigneeId <= 0) {
             throw createError(400, 'VALIDATION_ERROR', 'Invalid assignee filter');
           }
-          where.assigneeId = assigneeId;
+          filter.assigneeId = assigneeId;
         }
       }
 
       if (req.query.q && String(req.query.q).trim()) {
-        const keyword = `%${String(req.query.q).trim()}%`;
-        where[Op.or] = [
-          { title: { [Op.like]: keyword } },
-          { description: { [Op.like]: keyword } }
-        ];
+        const regex = new RegExp(escapeRegex(String(req.query.q).trim()), 'i');
+        filter.$or = [{ title: regex }, { description: regex }];
       }
 
       const sortParam = String(req.query.sort || '-created-at').toLowerCase();
       const sortMap = {
-        'due-date': [['dueDate', 'ASC'], ['id', 'ASC']],
-        '-due-date': [['dueDate', 'DESC'], ['id', 'DESC']],
-        'created-at': [['createdAt', 'ASC'], ['id', 'ASC']],
-        '-created-at': [['createdAt', 'DESC'], ['id', 'DESC']],
-        'priority': [['priority', 'ASC'], ['id', 'DESC']],
-        '-priority': [['priority', 'DESC'], ['id', 'DESC']],
-        'title': [['title', 'ASC'], ['id', 'ASC']],
-        '-title': [['title', 'DESC'], ['id', 'DESC']]
+        'due-date': { dueDate: 1, id: 1 },
+        '-due-date': { dueDate: -1, id: -1 },
+        'created-at': { createdAt: 1, id: 1 },
+        '-created-at': { createdAt: -1, id: -1 },
+        'priority': { priority: 1, id: -1 },
+        '-priority': { priority: -1, id: -1 },
+        'title': { title: 1, id: 1 },
+        '-title': { title: -1, id: -1 }
       };
-      const order = sortMap[sortParam];
-      if (!order) {
+      const sortSpec = sortMap[sortParam];
+      if (!sortSpec) {
         throw createError(
           400,
           'VALIDATION_ERROR',
@@ -397,26 +393,19 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
       const perPage = Math.min(100, Math.max(1, Number.isFinite(rawPerPage) ? rawPerPage : 50));
       const offset = (page - 1) * perPage;
 
-      const { rows, count } = await models.Task.findAndCountAll({
-        where,
-        include: [
-          { model: models.User, as: 'assignee', attributes: ['id', 'name', 'email'] },
-          { model: models.User, as: 'creator', attributes: ['id', 'name', 'email'] },
-          { model: models.Comment, as: 'comments', attributes: ['id'] }
-        ],
-        distinct: true,
-        order,
-        limit: perPage,
-        offset
+      const { items: rawTasks, total } = await models.Task.query(filter, {
+        sortSpec,
+        offset,
+        limit: perPage
       });
 
-      const items = rows.map(serializeTask);
+      const items = await hydrateTasks(models, rawTasks);
       res.status(200).json({
         items,
         page,
         perPage,
-        total: count,
-        totalPages: Math.max(1, Math.ceil(count / perPage))
+        total,
+        totalPages: Math.max(1, Math.ceil(total / perPage))
       });
     } catch (err) {
       next(err);
@@ -426,13 +415,12 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // POST /api/v1/projects/:id/tasks
   router.post('/:id/tasks', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project } = await requireProjectMember(models, req.params.id, req.user.id);
       const input = validateTaskInput(req.body, { partial: false });
 
       if (input.assigneeId !== null) {
-        const assigneeMember = await models.ProjectMember.findOne({
-          where: { projectId: project.id, userId: input.assigneeId }
-        });
+        const assigneeMember = await models.ProjectMember.findOne(project.id, input.assigneeId);
         if (!assigneeMember) {
           throw createError(
             400,
@@ -455,15 +443,7 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
         updatedAt: new Date()
       });
 
-      const fullTask = await models.Task.findByPk(created.id, {
-        include: [
-          { model: models.User, as: 'assignee', attributes: ['id', 'name', 'email'] },
-          { model: models.User, as: 'creator', attributes: ['id', 'name', 'email'] },
-          { model: models.Comment, as: 'comments', attributes: ['id'] }
-        ]
-      });
-
-      const serialized = serializeTask(fullTask);
+      const [serialized] = await hydrateTasks(models, [created]);
       const io = getIo?.();
 
       await logActivity(models, {
@@ -488,32 +468,35 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // GET /api/v1/projects/:id/activities
   router.get('/:id/activities', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project } = await requireProjectMember(models, req.params.id, req.user.id);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
 
-      const logs = await models.ActivityLog.findAll({
-        where: { projectId: project.id },
-        include: [
-          { model: models.User, as: 'actor', attributes: ['id', 'name', 'email'] },
-          { model: models.Task, as: 'task', attributes: ['id', 'title', 'status'] }
-        ],
-        order: [['createdAt', 'DESC'], ['id', 'DESC']],
-        limit
-      });
+      const logs = await models.ActivityLog.findByProject(project.id, limit);
+      const [actors, tasks] = await Promise.all([
+        models.User.findByIds(logs.map((l) => l.userId)),
+        models.Task.findByIds(logs.map((l) => l.taskId).filter(Boolean))
+      ]);
+      const actorMap = new Map(actors.map((u) => [u.id, u]));
+      const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
       res.status(200).json(
-        logs.map((entry) => ({
-          id: entry.id,
-          projectId: entry.projectId,
-          taskId: entry.taskId,
-          taskTitle: entry.task?.title || null,
-          action: entry.action,
-          detail: entry.detail,
-          actor: entry.actor
-            ? { id: entry.actor.id, name: entry.actor.name, email: entry.actor.email }
-            : { id: entry.userId, name: 'Member', email: '' },
-          createdAt: entry.createdAt
-        }))
+        logs.map((entry) => {
+          const actor = actorMap.get(entry.userId);
+          const task = entry.taskId ? taskMap.get(entry.taskId) : null;
+          return {
+            id: entry.id,
+            projectId: entry.projectId,
+            taskId: entry.taskId,
+            taskTitle: task?.title || null,
+            action: entry.action,
+            detail: entry.detail,
+            actor: actor
+              ? { id: actor.id, name: actor.name, email: actor.email }
+              : { id: entry.userId, name: 'Member', email: '' },
+            createdAt: entry.createdAt
+          };
+        })
       );
     } catch (err) {
       next(err);
@@ -523,30 +506,25 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
   // GET /api/v1/projects/:id/stats
   router.get('/:id/stats', async (req, res, next) => {
     try {
+      const models = getModels();
       const { project } = await requireProjectMember(models, req.params.id, req.user.id);
 
       const [memberships, tasks, activities] = await Promise.all([
-        models.ProjectMember.findAll({
-          where: { projectId: project.id },
-          include: [{ model: models.User, as: 'user', attributes: ['id', 'name', 'email'] }],
-          order: [['joinedAt', 'ASC']]
-        }),
-        models.Task.findAll({
-          where: { projectId: project.id }
-        }),
-        models.ActivityLog.findAll({
-          where: { projectId: project.id }
-        })
+        models.ProjectMember.findByProject(project.id),
+        models.Task.findByProject(project.id),
+        models.ActivityLog.findAllByProject(project.id)
       ]);
+
+      const users = await models.User.findByIds(memberships.map((m) => m.userId));
+      const userMap = new Map(users.map((u) => [u.id, u]));
 
       const taskIds = tasks.map((t) => t.id);
       const comments =
-        taskIds.length > 0
-          ? await models.Comment.findAll({ where: { taskId: taskIds } })
-          : [];
+        taskIds.length > 0 ? await models.Comment.findByTaskIds(taskIds) : [];
 
       const memberStats = memberships.map((m) => {
         const uid = m.userId;
+        const u = userMap.get(uid);
         const userTasks = tasks.filter((t) => t.assigneeId === uid);
         const todoTasks = userTasks.filter((t) => t.status === 'todo').length;
         const doingTasks = userTasks.filter((t) => t.status === 'doing').length;
@@ -563,8 +541,8 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
 
         return {
           userId: uid,
-          name: m.user?.name || 'Unknown',
-          email: m.user?.email || '',
+          name: u?.name || 'Unknown',
+          email: u?.email || '',
           role: m.role,
           assignedTasks,
           todoTasks,
@@ -588,8 +566,10 @@ export function createProjectsRouter({ models, authMiddleware, getIo }) {
         doingCount: tasks.filter((t) => t.status === 'doing').length,
         reviewCount: tasks.filter((t) => t.status === 'review').length,
         doneCount: tasks.filter((t) => t.status === 'done').length,
-        overdueCount: tasks.filter((t) => computeDueAlert(t.dueDate, t.status) === 'overdue').length,
-        dueSoonCount: tasks.filter((t) => computeDueAlert(t.dueDate, t.status) === 'due_soon').length,
+        overdueCount: tasks.filter((t) => computeDueAlert(t.dueDate, t.status) === 'overdue')
+          .length,
+        dueSoonCount: tasks.filter((t) => computeDueAlert(t.dueDate, t.status) === 'due_soon')
+          .length,
         totalComments: comments.length,
         totalActivities: activities.length
       };

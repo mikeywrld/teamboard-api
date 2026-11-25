@@ -3,24 +3,14 @@ import { createError } from '../middleware/errorHandler.js';
 import { requireProjectMember } from '../middleware/auth.js';
 import { validateTaskInput, VALID_STATUSES } from '../middleware/validate.js';
 import { logActivity } from '../services/activity.js';
-import { serializeTask } from './projects.js';
+import { hydrateTasks } from './projects.js';
 
 async function loadAuthorizedTask(models, taskId, userId) {
   const numericTaskId = Number(taskId);
   if (!Number.isInteger(numericTaskId) || numericTaskId <= 0) {
     throw createError(404, 'TASK_NOT_FOUND', 'Task not found');
   }
-  const task = await models.Task.findByPk(numericTaskId, {
-    include: [
-      { model: models.User, as: 'assignee', attributes: ['id', 'name', 'email'] },
-      { model: models.User, as: 'creator', attributes: ['id', 'name', 'email'] },
-      {
-        model: models.Comment,
-        as: 'comments',
-        include: [{ model: models.User, as: 'author', attributes: ['id', 'name', 'email'] }]
-      }
-    ]
-  });
+  const task = await models.Task.findById(numericTaskId);
   if (!task) {
     throw createError(404, 'TASK_NOT_FOUND', 'Task not found');
   }
@@ -28,25 +18,35 @@ async function loadAuthorizedTask(models, taskId, userId) {
   return task;
 }
 
-export function createTasksRouter({ models, authMiddleware, getIo }) {
+export function createTasksRouter({ getModels, authMiddleware, getIo }) {
   const router = Router();
   router.use(authMiddleware);
 
   // GET /api/v1/tasks/:id
   router.get('/:id', async (req, res, next) => {
     try {
+      const models = getModels();
       const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
-      const serialized = serializeTask(task);
-      const comments = (task.comments || []).map((c) => ({
-        id: c.id,
-        taskId: c.taskId,
-        userId: c.userId,
-        content: c.content,
-        author: c.author
-          ? { id: c.author.id, name: c.author.name, email: c.author.email }
-          : { id: c.userId, name: 'Member', email: '' },
-        createdAt: c.createdAt
-      }));
+      const [[serialized], rawComments] = await Promise.all([
+        hydrateTasks(models, [task]),
+        models.Comment.findByTask(task.id)
+      ]);
+      const authors = await models.User.findByIds(rawComments.map((c) => c.userId));
+      const authorMap = new Map(authors.map((u) => [u.id, u]));
+
+      const comments = rawComments.map((c) => {
+        const author = authorMap.get(c.userId);
+        return {
+          id: c.id,
+          taskId: c.taskId,
+          userId: c.userId,
+          content: c.content,
+          author: author
+            ? { id: author.id, name: author.name, email: author.email }
+            : { id: c.userId, name: 'Member', email: '' },
+          createdAt: c.createdAt
+        };
+      });
 
       res.status(200).json({
         ...serialized,
@@ -60,13 +60,15 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
   // PUT /api/v1/tasks/:id
   router.put('/:id', async (req, res, next) => {
     try {
+      const models = getModels();
       const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const updates = validateTaskInput(req.body, { partial: true });
 
       if (updates.assigneeId !== undefined && updates.assigneeId !== null) {
-        const assigneeMember = await models.ProjectMember.findOne({
-          where: { projectId: task.projectId, userId: updates.assigneeId }
-        });
+        const assigneeMember = await models.ProjectMember.findOne(
+          task.projectId,
+          updates.assigneeId
+        );
         if (!assigneeMember) {
           throw createError(
             400,
@@ -77,17 +79,17 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
       }
 
       const changedFields = [];
+      const patch = {};
       for (const key of ['title', 'description', 'priority', 'dueDate', 'assigneeId', 'status']) {
         if (updates[key] !== undefined && updates[key] !== task[key]) {
           changedFields.push(key);
-          task[key] = updates[key];
+          patch[key] = updates[key];
         }
       }
-      task.updatedAt = new Date();
-      await task.save();
 
-      const reloaded = await loadAuthorizedTask(models, task.id, req.user.id);
-      const serialized = serializeTask(reloaded);
+      const updatedDoc = await models.Task.updateById(task.id, patch);
+      const doc = updatedDoc?.value ?? updatedDoc ?? { ...task, ...patch };
+      const [serialized] = await hydrateTasks(models, [doc]);
       const io = getIo?.();
 
       await logActivity(models, {
@@ -97,8 +99,8 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
         action: 'task_updated',
         detail:
           changedFields.length > 0
-            ? `Updated "${task.title}" (${changedFields.join(', ')})`
-            : `Updated "${task.title}"`,
+            ? `Updated "${doc.title}" (${changedFields.join(', ')})`
+            : `Updated "${doc.title}"`,
         io
       });
 
@@ -115,6 +117,7 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
   // PATCH /api/v1/tasks/:id/status
   router.patch('/:id/status', async (req, res, next) => {
     try {
+      const models = getModels();
       const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const nextStatus =
         typeof req.body?.status === 'string' ? req.body.status.trim().toLowerCase() : '';
@@ -128,12 +131,9 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
       }
 
       const fromStatus = task.status;
-      task.status = nextStatus;
-      task.updatedAt = new Date();
-      await task.save();
-
-      const reloaded = await loadAuthorizedTask(models, task.id, req.user.id);
-      const serialized = serializeTask(reloaded);
+      const updatedDoc = await models.Task.updateById(task.id, { status: nextStatus });
+      const doc = updatedDoc?.value ?? updatedDoc ?? { ...task, status: nextStatus };
+      const [serialized] = await hydrateTasks(models, [doc]);
       const io = getIo?.();
 
       await logActivity(models, {
@@ -141,7 +141,7 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
         userId: req.user.id,
         taskId: task.id,
         action: 'task_moved',
-        detail: `${fromStatus} -> ${task.status}`,
+        detail: `${fromStatus} -> ${nextStatus}`,
         io
       });
 
@@ -158,34 +158,23 @@ export function createTasksRouter({ models, authMiddleware, getIo }) {
   // DELETE /api/v1/tasks/:id
   router.delete('/:id', async (req, res, next) => {
     try {
+      const models = getModels();
       const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const projectId = task.projectId;
       const taskId = task.id;
       const taskTitle = task.title;
 
-      const t = await models.sequelize.transaction();
-      try {
-        await models.Comment.destroy({ where: { taskId }, transaction: t });
-        await models.ActivityLog.update(
-          { taskId: null },
-          { where: { taskId }, transaction: t }
-        );
-        await task.destroy({ transaction: t });
+      await models.Comment.deleteByTask(taskId);
+      await models.ActivityLog.clearTaskRef(taskId);
+      await models.Task.deleteById(taskId);
 
-        await logActivity(models, {
-          projectId,
-          userId: req.user.id,
-          taskId: null,
-          action: 'task_deleted',
-          detail: `Deleted task "${taskTitle}"`,
-          transaction: t
-        });
-
-        await t.commit();
-      } catch (innerErr) {
-        await t.rollback();
-        throw innerErr;
-      }
+      await logActivity(models, {
+        projectId,
+        userId: req.user.id,
+        taskId: null,
+        action: 'task_deleted',
+        detail: `Deleted task "${taskTitle}"`
+      });
 
       const io = getIo?.();
       if (io) {

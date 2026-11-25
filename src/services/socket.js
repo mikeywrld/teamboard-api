@@ -2,7 +2,7 @@ import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { getJwtSecret } from '../middleware/auth.js';
 
-export function attachSocketServer(httpServer, { clientUrl, models }) {
+export function attachSocketServer(httpServer, { clientUrl, getModels }) {
   const allowedOrigins = Array.isArray(clientUrl)
     ? clientUrl
     : [clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'].filter(Boolean);
@@ -42,10 +42,9 @@ export function attachSocketServer(httpServer, { clientUrl, models }) {
   io.on('connection', (socket) => {
     socket.on('project:join', async (projectId, ack) => {
       try {
+        const models = getModels();
         const numericProjectId = Number(projectId);
-        const membership = await models.ProjectMember.findOne({
-          where: { projectId: numericProjectId, userId: socket.user.id }
-        });
+        const membership = await models.ProjectMember.findOne(numericProjectId, socket.user.id);
         if (!membership) {
           if (typeof ack === 'function') ack({ ok: false, error: 'FORBIDDEN' });
           return;

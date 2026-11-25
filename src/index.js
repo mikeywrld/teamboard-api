@@ -16,7 +16,7 @@ const app = createApp({
 const server = http.createServer(app);
 const io = attachSocketServer(server, {
   clientUrl,
-  models: app.get('models')
+  getModels: app.get('getModels')
 });
 app.get('setIo')(io);
 
@@ -24,12 +24,15 @@ const ensureInitialized = app.get('ensureInitialized');
 await ensureInitialized();
 
 server.listen(port, '0.0.0.0', () => {
-  console.log(`TeamBoard API + Socket.IO listening on port ${port}`);
+  console.log(`TeamBoard API (MongoDB + Socket.IO) listening on port ${port}`);
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
-    server.close(() => process.exit(0));
+    server.close(async () => {
+      await app.get('closeDatabase')();
+      process.exit(0);
+    });
     setTimeout(() => process.exit(1), 10000).unref();
   });
 }

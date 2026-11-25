@@ -78,13 +78,25 @@ function invokeExpress(app, fullPath, { method = 'GET', headers = {}, body = und
 }
 
 test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
+  const useMemory = !process.env.MONGODB_URI || process.env.MONGODB_URI === 'replace_with_your_mongodb_atlas_uri';
   const app = createApp({
     clientUrl: 'http://localhost:5173',
-    storage: ':memory:',
+    memory: useMemory,
     seedDemo: false
   });
+  await app.get('ensureInitialized')();
+  if (!useMemory) {
+    const models = app.get('getModels')();
+    await models.Comment.deleteAll();
+    await models.ActivityLog.deleteAll();
+    await models.Task.deleteAll();
+    await models.ProjectMember.deleteAll();
+    await models.Project.deleteAll();
+    await models.User.deleteAll();
+    await models.resetCounters();
+  }
   t.after(async () => {
-    await app.get('models').sequelize.close();
+    await app.get('closeDatabase')();
   });
 
   async function request(path, { method = 'GET', token = null, body = undefined, headers = {} } = {}) {

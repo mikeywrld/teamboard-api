@@ -1,10 +1,14 @@
-import { createDatabase } from '../src/config/db.js';
-let db;
+import { connectMongoDatabase } from '../src/config/db.js';
+
+let conn;
 try {
-  db = createDatabase();
-  await db.authenticate();
-  console.log('PASS: MySQL connection established');
+  conn = await connectMongoDatabase();
+  console.log(`PASS: MongoDB connection established (database: ${conn.db.databaseName})`);
 } catch (err) {
-  console.error(`FAIL: MySQL connection check (${err.name}). Check DB_* settings, credentials and network access.`);
+  console.error(
+    `FAIL: MongoDB connection check (${err.message}). Check MONGODB_URI, Atlas Database Access user/password, and Network Access (0.0.0.0/0).`
+  );
   process.exitCode = 1;
-} finally { if (db) await db.close(); }
+} finally {
+  if (conn?.client) await conn.client.close();
+}

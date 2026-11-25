@@ -1,39 +1,40 @@
-import { DataTypes } from 'sequelize';
+export function createUserCollection(db, getNextId) {
+  const collection = db.collection('users');
 
-export function defineUser(sequelize) {
-  return sequelize.define(
-    'User',
-    {
-      id: {
-        type: DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-      },
-      name: {
-        type: DataTypes.STRING(100),
-        allowNull: false
-      },
-      email: {
-        type: DataTypes.STRING(160),
-        allowNull: false,
-        unique: true
-      },
-      passwordHash: {
-        type: DataTypes.STRING(255),
-        allowNull: false,
-        field: 'password_hash'
-      },
-      createdAt: {
-        type: DataTypes.DATE,
-        allowNull: false,
-        defaultValue: DataTypes.NOW,
-        field: 'created_at'
-      }
+  return {
+    collection,
+    async ensureIndexes() {
+      await collection.createIndex({ id: 1 }, { unique: true });
+      await collection.createIndex({ email: 1 }, { unique: true });
     },
-    {
-      tableName: 'users',
-      timestamps: false,
-      underscored: true
+    async findById(id) {
+      return collection.findOne({ id: Number(id) });
+    },
+    async findByEmail(email) {
+      return collection.findOne({ email: String(email).toLowerCase() });
+    },
+    async findByIds(ids = []) {
+      const numericIds = [...new Set(ids.filter((v) => v !== null && v !== undefined).map(Number))];
+      if (numericIds.length === 0) return [];
+      return collection.find({ id: { $in: numericIds } }).toArray();
+    },
+    async count() {
+      return collection.countDocuments({});
+    },
+    async create({ name, email, passwordHash, createdAt = new Date() }) {
+      const id = await getNextId('users');
+      const doc = {
+        id,
+        name,
+        email: String(email).toLowerCase(),
+        passwordHash,
+        createdAt
+      };
+      await collection.insertOne(doc);
+      return doc;
+    },
+    async deleteAll() {
+      return collection.deleteMany({});
     }
-  );
+  };
 }

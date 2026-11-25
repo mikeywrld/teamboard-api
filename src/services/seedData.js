@@ -2,12 +2,13 @@ import bcrypt from 'bcryptjs';
 
 export async function ensureDemoSeed(models, { force = false } = {}) {
   if (force) {
-    await models.Comment.destroy({ where: {} });
-    await models.ActivityLog.destroy({ where: {} });
-    await models.Task.destroy({ where: {} });
-    await models.ProjectMember.destroy({ where: {} });
-    await models.Project.destroy({ where: {} });
-    await models.User.destroy({ where: {} });
+    await models.Comment.deleteAll();
+    await models.ActivityLog.deleteAll();
+    await models.Task.deleteAll();
+    await models.ProjectMember.deleteAll();
+    await models.Project.deleteAll();
+    await models.User.deleteAll();
+    await models.resetCounters();
   } else {
     const userCount = await models.User.count();
     if (userCount > 0) {
@@ -47,7 +48,6 @@ export async function ensureDemoSeed(models, { force = false } = {}) {
     { projectId: project2.id, userId: hoangLong.id, role: 'owner', joinedAt: now }
   ]);
 
-  // Relative dates around current date for realistic overdue & due-soon alerts (F10)
   const formatDate = (offsetDays) => {
     const d = new Date(now.getTime() + offsetDays * 24 * 60 * 60 * 1000);
     return d.toISOString().slice(0, 10);
@@ -55,8 +55,8 @@ export async function ensureDemoSeed(models, { force = false } = {}) {
 
   const t1 = await models.Task.create({
     projectId: project1.id,
-    title: 'Design MySQL ERD & RESTful API v1 Contract',
-    description: 'Define 6 tables (users, projects, project_members, tasks, comments, activity_logs) and 20 REST endpoints.',
+    title: 'Design MongoDB Collections & RESTful API v1 Contract',
+    description: 'Define 6 collections (users, projects, project_members, tasks, comments, activity_logs) and 20 REST endpoints.',
     status: 'done',
     priority: 'high',
     dueDate: formatDate(-3),
@@ -120,8 +120,8 @@ export async function ensureDemoSeed(models, { force = false } = {}) {
 
   const t6 = await models.Task.create({
     projectId: project1.id,
-    title: 'Finalize Cloud MySQL Migration & Seed Script',
-    description: 'Verify schema.sql and seed.js on cloud MySQL before final presentation.',
+    title: 'Connect MongoDB Atlas & Deploy to Render',
+    description: 'Configure MONGODB_URI, JWT_SECRET, and CLIENT_URL on Render and verify /api/v1/health.',
     status: 'todo',
     priority: 'high',
     dueDate: formatDate(-1),
@@ -131,7 +131,7 @@ export async function ensureDemoSeed(models, { force = false } = {}) {
     updatedAt: now
   });
 
-  const t7 = await models.Task.create({
+  await models.Task.create({
     projectId: project1.id,
     title: 'Export Contribution CSV & Rehearse 5-Min Demo',
     description: 'Download CSV contribution report from Stats page and practice Q&A on REST constraints and CORS.',
@@ -148,7 +148,7 @@ export async function ensureDemoSeed(models, { force = false } = {}) {
     {
       taskId: t1.id,
       userId: hoangLong.id,
-      content: 'Completed all 6 Sequelize models and verified foreign key indexes.',
+      content: 'Completed all 6 MongoDB collections and verified unique & query indexes.',
       createdAt: now
     },
     {

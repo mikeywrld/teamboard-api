@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { createAppDatabase } from './config/db.js';
+import { connectAppDatabase } from './config/db.js';
 import { initModels } from './models/index.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
@@ -13,39 +13,48 @@ import { ensureDemoSeed } from './services/seedData.js';
 
 export function createApp({
   clientUrl = process.env.CLIENT_URL || 'http://localhost:5173',
-  sequelize = null,
-  storage = undefined,
+  db = null,
+  memory = false,
   seedDemo = false
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
 
-  const db = sequelize || createAppDatabase({ storage });
-  const models = initModels(db);
-
+  let mongoClient = null;
+  let modelsInstance = db ? initModels(db) : null;
   let ioInstance = null;
-  app.set('models', models);
+
+  const getModels = () => modelsInstance;
+  app.set('getModels', getModels);
   app.set('setIo', (io) => {
     ioInstance = io;
   });
   const getIo = () => ioInstance;
 
-  // Lazy one-time schema initialization for SQLite or when autoSync is enabled
   let initPromise = null;
   const ensureInitialized = async () => {
     if (!initPromise) {
       initPromise = (async () => {
-        if (db.getDialect() === 'sqlite' || process.env.DB_AUTO_SYNC === 'true') {
-          await db.sync();
-          if (seedDemo) {
-            await ensureDemoSeed(models);
-          }
+        if (!modelsInstance) {
+          const conn = await connectAppDatabase({ memory });
+          mongoClient = conn.client;
+          modelsInstance = initModels(conn.db);
+        }
+        await modelsInstance.ensureIndexes();
+        if (seedDemo || process.env.SEED_DEMO === 'true') {
+          await ensureDemoSeed(modelsInstance);
         }
       })();
     }
     return initPromise;
   };
   app.set('ensureInitialized', ensureInitialized);
+  app.set('closeDatabase', async () => {
+    if (mongoClient) {
+      await mongoClient.close();
+      mongoClient = null;
+    }
+  });
 
   app.use(
     cors({
@@ -65,7 +74,7 @@ export function createApp({
     res.json({ message: 'Hello World from TeamBoard API' })
   );
 
-  // Liveness only: DB readiness is checked separately with npm run db:check.
+  // Liveness check: DB readiness can be checked separately with npm run db:check.
   app.get('/api/v1/health', (_req, res) =>
     res.json({
       status: 'ok',
@@ -76,7 +85,7 @@ export function createApp({
 
   app.use('/api/v1/docs', createDocsRouter());
 
-  // Ensure DB tables exist before handling API v1 resource routes
+  // Ensure MongoDB connection & indexes before handling API v1 business routes
   app.use('/api/v1', async (_req, _res, next) => {
     try {
       await ensureInitialized();
@@ -86,12 +95,12 @@ export function createApp({
     }
   });
 
-  const authMiddleware = createAuthMiddleware(models);
+  const authMiddleware = createAuthMiddleware(getModels);
 
-  app.use('/api/v1/auth', createAuthRouter({ models, authMiddleware }));
-  app.use('/api/v1/projects', createProjectsRouter({ models, authMiddleware, getIo }));
-  app.use('/api/v1/tasks', createTasksRouter({ models, authMiddleware, getIo }));
-  app.use('/api/v1/tasks', createCommentsRouter({ models, authMiddleware, getIo }));
+  app.use('/api/v1/auth', createAuthRouter({ getModels, authMiddleware }));
+  app.use('/api/v1/projects', createProjectsRouter({ getModels, authMiddleware, getIo }));
+  app.use('/api/v1/tasks', createTasksRouter({ getModels, authMiddleware, getIo }));
+  app.use('/api/v1/tasks', createCommentsRouter({ getModels, authMiddleware, getIo }));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

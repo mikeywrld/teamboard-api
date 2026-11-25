@@ -4,15 +4,16 @@ import { createError } from '../middleware/errorHandler.js';
 import { signUserToken } from '../middleware/auth.js';
 import { validateRegistrationInput, validateLoginInput } from '../middleware/validate.js';
 
-export function createAuthRouter({ models, authMiddleware }) {
+export function createAuthRouter({ getModels, authMiddleware }) {
   const router = Router();
 
   // POST /api/v1/auth/register
   router.post('/register', async (req, res, next) => {
     try {
+      const models = getModels();
       const { name, email, password } = validateRegistrationInput(req.body);
 
-      const existing = await models.User.findOne({ where: { email } });
+      const existing = await models.User.findByEmail(email);
       if (existing) {
         throw createError(409, 'EMAIL_EXISTS', 'An account with this email already exists');
       }
@@ -46,9 +47,10 @@ export function createAuthRouter({ models, authMiddleware }) {
   // POST /api/v1/auth/login
   router.post('/login', async (req, res, next) => {
     try {
+      const models = getModels();
       const { email, password } = validateLoginInput(req.body);
 
-      const user = await models.User.findOne({ where: { email } });
+      const user = await models.User.findByEmail(email);
       if (!user) {
         throw createError(401, 'UNAUTHORIZED', 'Invalid email or password');
       }
