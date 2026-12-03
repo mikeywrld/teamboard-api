@@ -1,49 +1,331 @@
 import { Router } from 'express';
 
 const ENDPOINTS = [
-  { method: 'POST', path: '/api/v1/auth/register', auth: 'No', status: 201, summary: 'Register a new student account (hashes password with bcryptjs)' },
-  { method: 'POST', path: '/api/v1/auth/login', auth: 'No', status: 200, summary: 'Authenticate and receive a stateless JWT token' },
-  { method: 'GET', path: '/api/v1/auth/me', auth: 'Bearer JWT', status: 200, summary: 'Get current authenticated user profile' },
-  { method: 'GET', path: '/api/v1/projects', auth: 'Bearer JWT', status: 200, summary: 'List projects where current user is a member' },
-  { method: 'POST', path: '/api/v1/projects', auth: 'Bearer JWT', status: 201, summary: 'Create a project and generate a unique join code' },
-  { method: 'POST', path: '/api/v1/projects/join', auth: 'Bearer JWT', status: 200, summary: 'Join a project using its joinCode' },
-  { method: 'GET', path: '/api/v1/projects/:id', auth: 'Bearer JWT (Member)', status: 200, summary: 'Get project details and summary counts' },
-  { method: 'DELETE', path: '/api/v1/projects/:id', auth: 'Bearer JWT (Owner)', status: 204, summary: 'Delete project and its dependent resources' },
-  { method: 'GET', path: '/api/v1/projects/:id/members', auth: 'Bearer JWT (Member)', status: 200, summary: 'List project members and roles' },
-  { method: 'GET', path: '/api/v1/projects/:id/tasks', auth: 'Bearer JWT (Member)', status: 200, summary: 'List tasks with ?status=&assignee=&priority=&q=&sort=&page=&per-page=' },
-  { method: 'POST', path: '/api/v1/projects/:id/tasks', auth: 'Bearer JWT (Member)', status: 201, summary: 'Create a task in the project' },
-  { method: 'GET', path: '/api/v1/tasks/:id', auth: 'Bearer JWT (Member)', status: 200, summary: 'Get task details with comments' },
-  { method: 'PUT', path: '/api/v1/tasks/:id', auth: 'Bearer JWT (Member)', status: 200, summary: 'Update task title, description, assignee, priority, dueDate' },
-  { method: 'PATCH', path: '/api/v1/tasks/:id/status', auth: 'Bearer JWT (Member)', status: 200, summary: 'Move task across Kanban columns (todo, doing, review, done) and log activity' },
-  { method: 'DELETE', path: '/api/v1/tasks/:id', auth: 'Bearer JWT (Member)', status: 204, summary: 'Delete task while preserving activity audit log' },
-  { method: 'GET', path: '/api/v1/tasks/:id/comments', auth: 'Bearer JWT (Member)', status: 200, summary: 'List comments on a task' },
-  { method: 'POST', path: '/api/v1/tasks/:id/comments', auth: 'Bearer JWT (Member)', status: 201, summary: 'Add a comment to a task and log activity' },
-  { method: 'GET', path: '/api/v1/projects/:id/activities', auth: 'Bearer JWT (Member)', status: 200, summary: 'List automated project activity logs' },
-  { method: 'GET', path: '/api/v1/projects/:id/stats', auth: 'Bearer JWT (Member)', status: 200, summary: 'Get member contribution stats (supports ?format=csv)' },
-  { method: 'GET', path: '/api/v1/health', auth: 'No', status: 200, summary: 'Server health & liveness check' }
+  {
+    group: 'Auth',
+    method: 'POST',
+    path: '/api/v1/auth/register',
+    auth: 'No',
+    status: 201,
+    summary: 'Register a new student account (hashes password with bcryptjs)',
+    requestExample: { name: 'Hoang Long', email: 'long@student.uit.edu.vn', password: 'password123' },
+    responseExample: { id: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn', token: '<jwt>', user: { id: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn' } }
+  },
+  {
+    group: 'Auth',
+    method: 'POST',
+    path: '/api/v1/auth/login',
+    auth: 'No',
+    status: 200,
+    summary: 'Authenticate and receive a stateless JWT token',
+    requestExample: { email: 'long@student.uit.edu.vn', password: 'password123' },
+    responseExample: { token: '<jwt>', user: { id: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn' } }
+  },
+  {
+    group: 'Auth',
+    method: 'GET',
+    path: '/api/v1/auth/me',
+    auth: 'Bearer JWT',
+    status: 200,
+    summary: 'Get current authenticated user profile',
+    requestExample: null,
+    responseExample: { id: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn' }
+  },
+  {
+    group: 'Projects',
+    method: 'GET',
+    path: '/api/v1/projects',
+    auth: 'Bearer JWT',
+    status: 200,
+    summary: 'List projects where current user is a member',
+    requestExample: null,
+    responseExample: [{ id: 1, name: 'TeamBoard – MSIS207 Final Project', joinCode: 'TB-MSIS207', role: 'owner', memberCount: 1, taskCount: 7, doneCount: 3 }]
+  },
+  {
+    group: 'Projects',
+    method: 'POST',
+    path: '/api/v1/projects',
+    auth: 'Bearer JWT',
+    status: 201,
+    summary: 'Create a project and generate a unique join code',
+    requestExample: { name: 'MSIS207 Sprint 1', description: 'Kanban workspace for final project' },
+    responseExample: { id: 2, name: 'MSIS207 Sprint 1', joinCode: 'TB-9X4K2P', role: 'owner', memberCount: 1, taskCount: 0, doneCount: 0 }
+  },
+  {
+    group: 'Projects',
+    method: 'POST',
+    path: '/api/v1/projects/join',
+    auth: 'Bearer JWT',
+    status: 200,
+    summary: 'Join a project using its unique joinCode (idempotent)',
+    requestExample: { joinCode: 'TB-MSIS207' },
+    responseExample: { id: 1, name: 'TeamBoard – MSIS207 Final Project', joinCode: 'TB-MSIS207', role: 'member' }
+  },
+  {
+    group: 'Projects',
+    method: 'GET',
+    path: '/api/v1/projects/:id',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'Get project details and summary counts',
+    requestExample: null,
+    responseExample: { id: 1, name: 'TeamBoard – MSIS207 Final Project', joinCode: 'TB-MSIS207', role: 'owner', memberCount: 1, taskCount: 7, doneCount: 3 }
+  },
+  {
+    group: 'Projects',
+    method: 'DELETE',
+    path: '/api/v1/projects/:id',
+    auth: 'Bearer JWT (Owner)',
+    status: 204,
+    summary: 'Delete project and its dependent tasks, comments, memberships, and logs',
+    requestExample: null,
+    responseExample: null
+  },
+  {
+    group: 'Projects',
+    method: 'GET',
+    path: '/api/v1/projects/:id/members',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'List project members and roles',
+    requestExample: null,
+    responseExample: [{ id: 1, userId: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn', role: 'owner' }]
+  },
+  {
+    group: 'Tasks',
+    method: 'GET',
+    path: '/api/v1/projects/:id/tasks',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'List tasks with ?status=&assignee=&priority=&q=&sort=&page=&per-page=',
+    requestExample: null,
+    responseExample: { items: [{ id: 1, title: 'Design MongoDB Collections', status: 'done', priority: 'high', dueDate: '2026-11-22', dueAlert: 'completed' }], page: 1, perPage: 20, total: 7, totalPages: 1 }
+  },
+  {
+    group: 'Tasks',
+    method: 'POST',
+    path: '/api/v1/projects/:id/tasks',
+    auth: 'Bearer JWT (Member)',
+    status: 201,
+    summary: 'Create a task in the project (emits Socket.IO task:created)',
+    requestExample: { title: 'Prepare final demo', description: '5-minute live walkthrough', priority: 'high', dueDate: '2026-12-10', assigneeId: 1 },
+    responseExample: { id: 8, projectId: 1, title: 'Prepare final demo', status: 'todo', priority: 'high', dueDate: '2026-12-10', dueAlert: 'normal' }
+  },
+  {
+    group: 'Tasks',
+    method: 'GET',
+    path: '/api/v1/tasks/:id',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'Get task details along with its comments',
+    requestExample: null,
+    responseExample: { id: 1, title: 'Design MongoDB Collections', status: 'done', comments: [] }
+  },
+  {
+    group: 'Tasks',
+    method: 'PUT',
+    path: '/api/v1/tasks/:id',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'Update task title, description, assignee, priority, or dueDate',
+    requestExample: { title: 'Prepare final demo (updated)', priority: 'medium' },
+    responseExample: { id: 8, title: 'Prepare final demo (updated)', priority: 'medium', status: 'todo' }
+  },
+  {
+    group: 'Tasks',
+    method: 'PATCH',
+    path: '/api/v1/tasks/:id/status',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'Move task across Kanban columns (todo, doing, review, done), log activity, and broadcast via Socket.IO',
+    requestExample: { status: 'done' },
+    responseExample: { id: 8, status: 'done', dueAlert: 'completed' }
+  },
+  {
+    group: 'Tasks',
+    method: 'DELETE',
+    path: '/api/v1/tasks/:id',
+    auth: 'Bearer JWT (Member)',
+    status: 204,
+    summary: 'Delete task while preserving project activity audit log',
+    requestExample: null,
+    responseExample: null
+  },
+  {
+    group: 'Comments',
+    method: 'GET',
+    path: '/api/v1/tasks/:id/comments',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'List comments on a task chronologically',
+    requestExample: null,
+    responseExample: [{ id: 1, taskId: 1, content: 'Verified MongoDB indexes.', author: { id: 1, name: 'Hoang Long' } }]
+  },
+  {
+    group: 'Comments',
+    method: 'POST',
+    path: '/api/v1/tasks/:id/comments',
+    auth: 'Bearer JWT (Member)',
+    status: 201,
+    summary: 'Add a comment to a task, record activity log, and broadcast via Socket.IO',
+    requestExample: { content: 'Ready for presentation!' },
+    responseExample: { id: 5, taskId: 1, content: 'Ready for presentation!', author: { id: 1, name: 'Hoang Long' } }
+  },
+  {
+    group: 'Analytics',
+    method: 'GET',
+    path: '/api/v1/projects/:id/activities',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'List automated project activity logs (who did what and when)',
+    requestExample: null,
+    responseExample: [{ id: 1, action: 'task_moved', detail: 'review -> done', actor: { id: 1, name: 'Hoang Long' } }]
+  },
+  {
+    group: 'Analytics',
+    method: 'GET',
+    path: '/api/v1/projects/:id/stats',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'Get per-member contribution statistics (append ?format=csv to download CSV report)',
+    requestExample: null,
+    responseExample: { summary: { totalTasks: 7, doneCount: 3, overdueCount: 1, dueSoonCount: 2 }, members: [{ userId: 1, name: 'Hoang Long', assignedTasks: 7, completedTasks: 3, commentCount: 4, completionRate: 43 }] }
+  },
+  {
+    group: 'System',
+    method: 'GET',
+    path: '/api/v1/health',
+    auth: 'No',
+    status: 200,
+    summary: 'Server liveness & Render health check endpoint',
+    requestExample: null,
+    responseExample: { status: 'ok', service: 'teamboard-api', database: 'not-checked' }
+  }
 ];
+
+const ERROR_CODES = [
+  { status: 400, code: 'VALIDATION_ERROR / INVALID_JSON', when: 'Missing required fields, invalid status/priority/date, or malformed JSON body' },
+  { status: 401, code: 'UNAUTHORIZED', when: 'Missing/expired Bearer JWT token or wrong login credentials' },
+  { status: 403, code: 'FORBIDDEN / CORS_FORBIDDEN', when: 'Non-member accessing project resources, non-owner deleting project, or disallowed CORS origin' },
+  { status: 404, code: 'NOT_FOUND / PROJECT_NOT_FOUND / TASK_NOT_FOUND', when: 'Route or requested resource ID does not exist' },
+  { status: 409, code: 'EMAIL_EXISTS', when: 'Attempting to register with an email already in use' },
+  { status: 500, code: 'INTERNAL_ERROR', when: 'Unexpected server error' }
+];
+
+function buildOpenApiSpec(baseUrl) {
+  const paths = {};
+  for (const ep of ENDPOINTS) {
+    const oasPath = ep.path.replace(/:([a-zA-Z0-9_]+)/g, '{$1}');
+    if (!paths[oasPath]) paths[oasPath] = {};
+    const op = {
+      tags: [ep.group],
+      summary: ep.summary,
+      responses: {
+        [String(ep.status)]: {
+          description: 'Success',
+          ...(ep.responseExample
+            ? {
+                content: {
+                  'application/json': {
+                    example: ep.responseExample
+                  }
+                }
+              }
+            : {})
+        }
+      }
+    };
+    if (ep.auth !== 'No') {
+      op.security = [{ bearerAuth: [] }];
+    }
+    if (ep.requestExample) {
+      op.requestBody = {
+        required: true,
+        content: {
+          'application/json': {
+            example: ep.requestExample
+          }
+        }
+      };
+    }
+    paths[oasPath][ep.method.toLowerCase()] = op;
+  }
+
+  return {
+    openapi: '3.0.3',
+    info: {
+      title: 'TeamBoard RESTful API v1',
+      version: '1.0.0',
+      description: 'TeamBoard: A Kanban-based Project Management Web App for Student Teams (MSIS207 — Hoang Long)'
+    },
+    servers: [{ url: baseUrl }],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT'
+        }
+      }
+    },
+    paths
+  };
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 export function createDocsRouter() {
   const router = Router();
+
+  router.get('/openapi.json', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    res.json(buildOpenApiSpec(baseUrl));
+  });
 
   router.get('/', (req, res) => {
     if (req.accepts(['html', 'json']) === 'json') {
       return res.json({
         title: 'TeamBoard RESTful API v1 Documentation',
         version: '1.0.0',
+        openApiUrl: '/api/v1/docs/openapi.json',
         errorFormat: { error: { code: 'ERROR_CODE', message: 'Human readable message' } },
+        errorCodes: ERROR_CODES,
         endpoints: ENDPOINTS
       });
     }
 
-    const rowsHtml = ENDPOINTS.map(
-      (ep) => `
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+
+    const rowsHtml = ENDPOINTS.map((ep) => {
+      const hasDetails = ep.requestExample || ep.responseExample;
+      const detailsHtml = hasDetails
+        ? `<details><summary>View JSON examples</summary>
+            ${ep.requestExample ? `<div><strong>Request Body:</strong><pre><code>${escapeHtml(JSON.stringify(ep.requestExample, null, 2))}</code></pre></div>` : ''}
+            ${ep.responseExample ? `<div><strong>Response (${ep.status}):</strong><pre><code>${escapeHtml(JSON.stringify(ep.responseExample, null, 2))}</code></pre></div>` : ''}
+          </details>`
+        : '<span style="color:#64748b;font-size:12px">No body (204)</span>';
+
+      return `
       <tr>
         <td><span class="badge ${ep.method.toLowerCase()}">${ep.method}</span></td>
         <td><code>${ep.path}</code></td>
         <td>${ep.auth}</td>
         <td><code>${ep.status}</code></td>
-        <td>${ep.summary}</td>
+        <td>${escapeHtml(ep.summary)}<div style="margin-top:6px">${detailsHtml}</div></td>
+      </tr>`;
+    }).join('');
+
+    const errorsHtml = ERROR_CODES.map(
+      (e) => `
+      <tr>
+        <td><code>${e.status}</code></td>
+        <td><code>${e.code}</code></td>
+        <td>${escapeHtml(e.when)}</td>
       </tr>`
     ).join('');
 
@@ -55,14 +337,20 @@ export function createDocsRouter() {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>TeamBoard API v1 Docs · MSIS207</title>
   <style>
-    body { font: 15px/1.6 system-ui, sans-serif; margin: 0; background: #f6f7fb; color: #18243b; }
-    main { max-width: 1080px; margin: 0 auto; padding: 32px 20px; }
+    body { font: 15px/1.6 system-ui, -apple-system, sans-serif; margin: 0; background: #f6f7fb; color: #18243b; }
+    main { max-width: 1140px; margin: 0 auto; padding: 32px 20px; }
     h1 { margin: 0 0 8px; font-size: 28px; }
+    h2 { margin: 0 0 12px; font-size: 19px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    .pill { background: #e8edff; color: #334fc0; font-weight: 700; font-size: 12px; padding: 4px 10px; border-radius: 999px; text-decoration: none; }
     .card { background: #fff; border: 1px solid #dbe0ea; border-radius: 14px; padding: 20px; margin-top: 20px; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 14px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 14px; vertical-align: top; }
     th { background: #f8fafc; font-weight: 700; }
-    code { background: #f1f5f9; padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 5px; font-size: 12.5px; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; margin: 6px 0 10px; }
+    pre code { background: transparent; color: inherit; padding: 0; }
+    details summary { cursor: pointer; color: #334fc0; font-weight: 600; font-size: 12.5px; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 12px; color: #fff; }
     .get { background: #1d4ed8; }
     .post { background: #166534; }
@@ -74,15 +362,33 @@ export function createDocsRouter() {
 <body>
   <main>
     <h1>TeamBoard RESTful API v1 Documentation (MSIS207)</h1>
-    <p>Stateless JWT Authentication · Uniform Error Contract <code>{ "error": { "code": "...", "message": "..." } }</code></p>
-    <div class="card">
+    <p>Base URL: <code>${escapeHtml(baseUrl)}</code> · Auth: <code>Authorization: Bearer &lt;JWT&gt;</code> · Uniform Error Format: <code>{ "error": { "code": "...", "message": "..." } }</code></p>
+    <div class="meta">
+      <a class="pill" href="/api/v1/docs/openapi.json" target="_blank">OpenAPI 3.0 JSON ↗</a>
+      <a class="pill" href="/api/v1/health" target="_blank">Live Health Check ↗</a>
+      <span class="pill">20 REST Endpoints</span>
+      <span class="pill">MongoDB + Express + Socket.IO</span>
+    </div>
+
+    <section class="card" aria-labelledby="endpoints-heading">
+      <h2 id="endpoints-heading">Endpoints Reference</h2>
       <table>
         <thead>
-          <tr><th>Method</th><th>Endpoint</th><th>Auth</th><th>Success</th><th>Description</th></tr>
+          <tr><th>Method</th><th>Endpoint</th><th>Auth</th><th>Success</th><th>Description &amp; Examples</th></tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
-    </div>
+    </section>
+
+    <section class="card" aria-labelledby="errors-heading">
+      <h2 id="errors-heading">Standard Error Codes</h2>
+      <table>
+        <thead>
+          <tr><th>HTTP Status</th><th>Error Code</th><th>When Returned</th></tr>
+        </thead>
+        <tbody>${errorsHtml}</tbody>
+      </table>
+    </section>
   </main>
 </body>
 </html>`);
