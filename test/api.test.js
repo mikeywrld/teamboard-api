@@ -82,7 +82,16 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
   const app = createApp({
     clientUrl: 'http://localhost:5173',
     memory: useMemory,
-    seedDemo: false
+    seedDemo: false,
+    verifyGoogleToken: async (credential) => {
+      if (credential === 'valid-google-token') {
+        return { email: 'googleuser@example.test', name: 'Google Student' };
+      }
+      const err = new Error('Invalid Google token');
+      err.status = 401;
+      err.code = 'UNAUTHORIZED';
+      throw err;
+    }
   });
   await app.get('ensureInitialized')();
   if (!useMemory) {
@@ -317,4 +326,19 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
     token: ownerToken
   });
   assert.equal(delTaskRes.status, 204);
+
+  // Google Sign-In (valid + invalid credential)
+  const googleOk = await request('/auth/google', {
+    method: 'POST',
+    body: { credential: 'valid-google-token' }
+  });
+  assert.equal(googleOk.status, 200);
+  assert.equal(googleOk.json.user.email, 'googleuser@example.test');
+  assert.ok(googleOk.json.token);
+
+  const googleBad = await request('/auth/google', {
+    method: 'POST',
+    body: { credential: 'bad-token' }
+  });
+  assert.equal(googleBad.status, 401);
 });

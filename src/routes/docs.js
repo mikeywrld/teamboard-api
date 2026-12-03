@@ -23,6 +23,16 @@ const ENDPOINTS = [
   },
   {
     group: 'Auth',
+    method: 'POST',
+    path: '/api/v1/auth/google',
+    auth: 'No',
+    status: 200,
+    summary: 'Sign in or register using a verified Google Identity Services ID token',
+    requestExample: { credential: '<google_id_token>' },
+    responseExample: { token: '<jwt>', user: { id: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn' } }
+  },
+  {
+    group: 'Auth',
     method: 'GET',
     path: '/api/v1/auth/me',
     auth: 'Bearer JWT',

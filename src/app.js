@@ -15,7 +15,8 @@ export function createApp({
   clientUrl = process.env.CLIENT_URL || 'http://localhost:5173',
   db = null,
   memory = false,
-  seedDemo = false
+  seedDemo = false,
+  verifyGoogleToken = null
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
@@ -97,7 +98,7 @@ export function createApp({
 
   const authMiddleware = createAuthMiddleware(getModels);
 
-  app.use('/api/v1/auth', createAuthRouter({ getModels, authMiddleware }));
+  app.use('/api/v1/auth', createAuthRouter({ getModels, authMiddleware, verifyGoogleToken }));
   app.use('/api/v1/projects', createProjectsRouter({ getModels, authMiddleware, getIo }));
   app.use('/api/v1/tasks', createTasksRouter({ getModels, authMiddleware, getIo }));
   app.use('/api/v1/tasks', createCommentsRouter({ getModels, authMiddleware, getIo }));
