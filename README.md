@@ -98,4 +98,7 @@ Import this repository on Render as a Node Web Service:
   - `CLIENT_URL` = exact Vercel frontend URL (without trailing slash)
 
 - Repository: [teamboard-api](https://github.com/mikeywrld/teamboard-api)
-- Live API URL: Pending deployment
+- Live API URL: https://teamboard-api-n7j1.onrender.com
+- Live API Docs (Online): https://teamboard-api-n7j1.onrender.com/api/v1/docs
+- OpenAPI 3.0 JSON: https://teamboard-api-n7j1.onrender.com/api/v1/docs/openapi.json
+- Live Frontend URL: https://teamboard-client-one.vercel.app
