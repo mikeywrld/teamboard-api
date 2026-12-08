@@ -57,10 +57,14 @@ export function createApp({
     }
   });
 
+  const allowedOrigins = (Array.isArray(clientUrl) ? clientUrl : String(clientUrl).split(','))
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || origin === clientUrl) return callback(null, true);
+        if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
         const error = new Error('Origin is not allowed');
         error.status = 403;
         error.code = 'CORS_FORBIDDEN';

@@ -3,9 +3,10 @@ import jwt from 'jsonwebtoken';
 import { getJwtSecret } from '../middleware/auth.js';
 
 export function attachSocketServer(httpServer, { clientUrl, getModels }) {
-  const allowedOrigins = Array.isArray(clientUrl)
-    ? clientUrl
-    : [clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'].filter(Boolean);
+  const parsedOrigins = (Array.isArray(clientUrl) ? clientUrl : String(clientUrl).split(','))
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  const allowedOrigins = [...new Set([...parsedOrigins, 'http://localhost:5173', 'http://127.0.0.1:5173'])];
 
   const io = new Server(httpServer, {
     cors: {
