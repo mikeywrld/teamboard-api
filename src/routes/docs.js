@@ -202,6 +202,16 @@ const ENDPOINTS = [
     responseExample: { summary: { totalTasks: 7, doneCount: 3, overdueCount: 1, dueSoonCount: 2 }, members: [{ userId: 1, name: 'Hoang Long', assignedTasks: 7, completedTasks: 3, commentCount: 4, completionRate: 43 }] }
   },
   {
+    group: 'Analytics',
+    method: 'POST',
+    path: '/api/v1/projects/:id/assistant',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'Hybrid Gemini AI + Smart Fallback progress and to-do assistant grounded in live project data',
+    requestExample: { message: 'Báo cáo tiến độ hôm nay và việc cần làm gấp?' },
+    responseExample: { reply: 'Progress summary...', mode: 'gemini', model: 'gemini-2.5-flash', generatedAt: '2026-12-09T01:20:00.000Z' }
+  },
+  {
     group: 'System',
     method: 'GET',
     path: '/api/v1/health',

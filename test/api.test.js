@@ -341,4 +341,27 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
     body: { credential: 'bad-token' }
   });
   assert.equal(googleBad.status, 401);
+
+  // Hybrid Assistant endpoint (authorized member, empty message 400, outsider 403)
+  const assistOk = await request(`/projects/${projectId}/assistant`, {
+    method: 'POST',
+    token: ownerToken,
+    body: { message: 'Báo cáo tiến độ hôm nay' }
+  });
+  assert.equal(assistOk.status, 200);
+  assert.ok(assistOk.json.reply.includes('TeamBoard Sprint 1'));
+
+  const assistEmpty = await request(`/projects/${projectId}/assistant`, {
+    method: 'POST',
+    token: ownerToken,
+    body: { message: '   ' }
+  });
+  assert.equal(assistEmpty.status, 400);
+
+  const assistOutsider = await request(`/projects/${projectId}/assistant`, {
+    method: 'POST',
+    token: outsiderToken,
+    body: { message: 'Progress?' }
+  });
+  assert.equal(assistOutsider.status, 403);
 });

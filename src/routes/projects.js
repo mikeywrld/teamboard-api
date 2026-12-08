@@ -9,6 +9,7 @@ import {
   VALID_PRIORITIES
 } from '../middleware/validate.js';
 import { logActivity, computeDueAlert } from '../services/activity.js';
+import { askProjectAssistant } from '../services/assistant.js';
 
 function generateJoinCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -626,6 +627,28 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
         summary,
         members: memberStats
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/v1/projects/:id/assistant
+  router.post('/:id/assistant', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { project } = await requireProjectMember(models, req.params.id, req.user.id);
+      const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      if (!message || message.length > 1000) {
+        throw createError(400, 'VALIDATION_ERROR', 'Message is required (1-1000 characters)');
+      }
+      const history = Array.isArray(req.body?.history) ? req.body.history : [];
+      const result = await askProjectAssistant({
+        models,
+        project,
+        message,
+        history
+      });
+      res.status(200).json(result);
     } catch (err) {
       next(err);
     }
