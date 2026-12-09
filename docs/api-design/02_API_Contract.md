@@ -1,6 +1,6 @@
 # TeamBoard REST API v1 Contract (Implemented)
 
-Tất cả 21 endpoint dưới đây đã được triển khai hoàn chỉnh trên Express 5 + MongoDB Atlas và công bố trực tuyến tại `https://teamboard-api-n7j1.onrender.com/api/v1/docs` (kèm chuẩn OpenAPI 3.0 tại `/api/v1/docs/openapi.json`).
+Tất cả 22 endpoint dưới đây đã được triển khai hoàn chỉnh trên Express 5 + MongoDB Atlas và công bố trực tuyến tại `https://teamboard-api-n7j1.onrender.com/api/v1/docs` (kèm chuẩn OpenAPI 3.0 tại `/api/v1/docs/openapi.json`).
 
 | Method | Endpoint | Auth | Mô tả | Mã thành công |
 | --- | --- | --- | --- | --- |
@@ -24,6 +24,7 @@ Tất cả 21 endpoint dưới đây đã được triển khai hoàn chỉnh tr
 | POST | /api/v1/tasks/:id/comments | Thành viên | Thêm bình luận mới & ghi nhật ký | 201 |
 | GET | /api/v1/projects/:id/activities | Thành viên | Nhật ký hoạt động tự động của project | 200 |
 | GET | /api/v1/projects/:id/stats | Thành viên | Thống kê đóng góp thành viên (`?format=csv` để tải file CSV) | 200 |
+| POST | /api/v1/projects/:id/assistant | Thành viên | Trợ lý AI báo cáo tiến độ (Hybrid Gemini 2.5 Flash + Smart Live-Data Fallback) | 200 |
 | GET | /api/v1/health | Không | Kiểm tra trạng thái server | 200 |
 | GET | /api/v1/docs | Không | Trang tài liệu API công khai (HTML / JSON / `/openapi.json`) | 200 |
 
