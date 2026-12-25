@@ -67,9 +67,9 @@ const ENDPOINTS = [
     path: '/api/v1/projects/join',
     auth: 'Bearer JWT',
     status: 200,
-    summary: 'Join a project using its unique joinCode (idempotent)',
+    summary: 'Request to join a project via joinCode (starts as pending until owner approves)',
     requestExample: { joinCode: 'TB-MSIS207' },
-    responseExample: { id: 1, name: 'TeamBoard – MSIS207 Final Project', joinCode: 'TB-MSIS207', role: 'member' }
+    responseExample: { id: 1, name: 'TeamBoard – MSIS207 Final Project', joinCode: 'TB-MSIS207', role: 'member', membershipStatus: 'pending' }
   },
   {
     group: 'Projects',
@@ -97,9 +97,29 @@ const ENDPOINTS = [
     path: '/api/v1/projects/:id/members',
     auth: 'Bearer JWT (Member)',
     status: 200,
-    summary: 'List project members and roles',
+    summary: 'List approved project members (owners also receive pending join requests)',
     requestExample: null,
-    responseExample: [{ id: 1, userId: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn', role: 'owner' }]
+    responseExample: [{ id: 1, userId: 1, name: 'Hoang Long', email: 'long@student.uit.edu.vn', role: 'owner', status: 'approved' }]
+  },
+  {
+    group: 'Projects',
+    method: 'PATCH',
+    path: '/api/v1/projects/:id/members/:userId/approve',
+    auth: 'Bearer JWT (Owner)',
+    status: 200,
+    summary: 'Owner approves a pending join request into active project membership',
+    requestExample: null,
+    responseExample: { id: 2, userId: 2, name: 'Minh Khoa', email: 'khoa@teamboard.demo', role: 'member', status: 'approved' }
+  },
+  {
+    group: 'Projects',
+    method: 'DELETE',
+    path: '/api/v1/projects/:id/members/:userId',
+    auth: 'Bearer JWT (Owner)',
+    status: 204,
+    summary: 'Owner rejects a pending join request or removes a non-owner member',
+    requestExample: null,
+    responseExample: null
   },
   {
     group: 'Tasks',

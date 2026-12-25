@@ -69,5 +69,13 @@ export async function requireProjectMember(models, projectId, userId) {
   if (!membership) {
     throw createError(403, 'FORBIDDEN', 'You are not a member of this project');
   }
-  return { project, membership };
+  if (membership.status === 'pending') {
+    throw createError(
+      403,
+      'PENDING_APPROVAL',
+      'Your join request is awaiting verification from the project owner'
+    );
+  }
+  const isOwner = membership.role === 'owner' || project.ownerId === Number(userId);
+  return { project, membership, isOwner };
 }

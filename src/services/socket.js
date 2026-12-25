@@ -46,7 +46,7 @@ export function attachSocketServer(httpServer, { clientUrl, getModels }) {
         const models = getModels();
         const numericProjectId = Number(projectId);
         const membership = await models.ProjectMember.findOne(numericProjectId, socket.user.id);
-        if (!membership) {
+        if (!membership || membership.status === 'pending') {
           if (typeof ack === 'function') ack({ ok: false, error: 'FORBIDDEN' });
           return;
         }

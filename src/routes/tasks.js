@@ -14,8 +14,8 @@ async function loadAuthorizedTask(models, taskId, userId) {
   if (!task) {
     throw createError(404, 'TASK_NOT_FOUND', 'Task not found');
   }
-  await requireProjectMember(models, task.projectId, userId);
-  return task;
+  const auth = await requireProjectMember(models, task.projectId, userId);
+  return { task, ...auth };
 }
 
 export function createTasksRouter({ getModels, authMiddleware, getIo }) {
@@ -26,7 +26,7 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
   router.get('/:id', async (req, res, next) => {
     try {
       const models = getModels();
-      const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const { task } = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const [[serialized], rawComments] = await Promise.all([
         hydrateTasks(models, [task]),
         models.Comment.findByTask(task.id)
@@ -61,19 +61,27 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
   router.put('/:id', async (req, res, next) => {
     try {
       const models = getModels();
-      const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const { task, isOwner } = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const updates = validateTaskInput(req.body, { partial: true });
+
+      if (updates.status === 'done' && task.status !== 'done' && !isOwner) {
+        throw createError(
+          403,
+          'OWNER_APPROVAL_REQUIRED',
+          'Only the project owner can verify and move tasks to Done. Move this task to Review for owner approval.'
+        );
+      }
 
       if (updates.assigneeId !== undefined && updates.assigneeId !== null) {
         const assigneeMember = await models.ProjectMember.findOne(
           task.projectId,
           updates.assigneeId
         );
-        if (!assigneeMember) {
+        if (!assigneeMember || assigneeMember.status === 'pending') {
           throw createError(
             400,
             'VALIDATION_ERROR',
-            'Assignee must be a member of this project'
+            'Assignee must be an approved member of this project'
           );
         }
       }
@@ -118,7 +126,7 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
   router.patch('/:id/status', async (req, res, next) => {
     try {
       const models = getModels();
-      const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const { task, isOwner } = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const nextStatus =
         typeof req.body?.status === 'string' ? req.body.status.trim().toLowerCase() : '';
 
@@ -130,18 +138,29 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
         );
       }
 
+      if (nextStatus === 'done' && task.status !== 'done' && !isOwner) {
+        throw createError(
+          403,
+          'OWNER_APPROVAL_REQUIRED',
+          'Only the project owner can verify and move tasks to Done. Move this task to Review for owner approval.'
+        );
+      }
+
       const fromStatus = task.status;
       const updatedDoc = await models.Task.updateById(task.id, { status: nextStatus });
       const doc = updatedDoc?.value ?? updatedDoc ?? { ...task, status: nextStatus };
       const [serialized] = await hydrateTasks(models, [doc]);
       const io = getIo?.();
 
+      const isOwnerApproval = isOwner && nextStatus === 'done' && fromStatus !== 'done';
       await logActivity(models, {
         projectId: task.projectId,
         userId: req.user.id,
         taskId: task.id,
-        action: 'task_moved',
-        detail: `${fromStatus} -> ${nextStatus}`,
+        action: isOwnerApproval ? 'task_approved' : 'task_moved',
+        detail: isOwnerApproval
+          ? `Verified & approved "${doc.title}" (${fromStatus} -> done)`
+          : `${fromStatus} -> ${nextStatus}`,
         io
       });
 
@@ -159,7 +178,7 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
   router.delete('/:id', async (req, res, next) => {
     try {
       const models = getModels();
-      const task = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const { task } = await loadAuthorizedTask(models, req.params.id, req.user.id);
       const projectId = task.projectId;
       const taskId = task.id;
       const taskTitle = task.title;

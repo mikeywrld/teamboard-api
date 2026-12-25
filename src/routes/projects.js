@@ -110,8 +110,10 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
           .map(async (m) => {
             const p = projectMap.get(m.projectId);
             const owner = ownerMap.get(p.ownerId);
-            const [memberCount, taskCount, doneCount] = await Promise.all([
+            const isOwner = m.role === 'owner' || p.ownerId === req.user.id;
+            const [memberCount, pendingCount, taskCount, doneCount] = await Promise.all([
               models.ProjectMember.countByProject(p.id),
+              isOwner ? models.ProjectMember.countPendingByProject(p.id) : Promise.resolve(0),
               models.Task.count({ projectId: p.id }),
               models.Task.count({ projectId: p.id, status: 'done' })
             ]);
@@ -123,8 +125,10 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
               ownerId: p.ownerId,
               owner: owner ? { id: owner.id, name: owner.name, email: owner.email } : null,
               role: m.role,
+              membershipStatus: m.status || 'approved',
               joinedAt: m.joinedAt,
               memberCount,
+              pendingCount,
               taskCount,
               doneCount,
               createdAt: p.createdAt
@@ -157,6 +161,7 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
         projectId: project.id,
         userId: req.user.id,
         role: 'owner',
+        status: 'approved',
         joinedAt: new Date()
       });
 
@@ -175,7 +180,9 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
         ownerId: project.ownerId,
         owner: { id: req.user.id, name: req.user.name, email: req.user.email },
         role: 'owner',
+        membershipStatus: 'approved',
         memberCount: 1,
+        pendingCount: 0,
         taskCount: 0,
         doneCount: 0,
         createdAt: project.createdAt
@@ -206,16 +213,25 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
           projectId: project.id,
           userId: req.user.id,
           role: 'member',
+          status: 'pending',
           joinedAt: new Date()
         });
 
+        const io = getIo?.();
         await logActivity(models, {
           projectId: project.id,
           userId: req.user.id,
-          action: 'member_joined',
-          detail: `${req.user.name} joined the project`,
-          io: getIo?.()
+          action: 'member_requested',
+          detail: `${req.user.name} requested to join the project (awaiting owner approval)`,
+          io
         });
+        if (io) {
+          io.to(`project:${project.id}`).emit('member:updated', {
+            projectId: project.id,
+            userId: req.user.id,
+            status: 'pending'
+          });
+        }
       }
 
       const [owner, memberCount, taskCount, doneCount] = await Promise.all([
@@ -233,6 +249,7 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
         ownerId: project.ownerId,
         owner: owner ? { id: owner.id, name: owner.name, email: owner.email } : null,
         role: membership.role,
+        membershipStatus: membership.status || 'approved',
         joinedAt: membership.joinedAt,
         memberCount,
         taskCount,
@@ -305,8 +322,10 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
   router.get('/:id/members', async (req, res, next) => {
     try {
       const models = getModels();
-      const { project } = await requireProjectMember(models, req.params.id, req.user.id);
-      const memberships = await models.ProjectMember.findByProject(project.id);
+      const { project, isOwner } = await requireProjectMember(models, req.params.id, req.user.id);
+      const memberships = isOwner
+        ? await models.ProjectMember.findByProject(project.id)
+        : await models.ProjectMember.findApprovedByProject(project.id);
       const users = await models.User.findByIds(memberships.map((m) => m.userId));
       const userMap = new Map(users.map((u) => [u.id, u]));
 
@@ -319,10 +338,103 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
             name: u?.name ?? 'Unknown',
             email: u?.email ?? '',
             role: m.role,
+            status: m.status || 'approved',
             joinedAt: m.joinedAt
           };
         })
       );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // PATCH /api/v1/projects/:id/members/:userId/approve (Owner only)
+  router.patch('/:id/members/:userId/approve', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { project, isOwner } = await requireProjectMember(models, req.params.id, req.user.id);
+      if (!isOwner) {
+        throw createError(403, 'FORBIDDEN', 'Only the project owner can approve join requests');
+      }
+      const targetUserId = Number(req.params.userId);
+      const existing = await models.ProjectMember.findOne(project.id, targetUserId);
+      if (!existing) {
+        throw createError(404, 'MEMBER_NOT_FOUND', 'Membership request not found');
+      }
+
+      const approved = await models.ProjectMember.approve(project.id, targetUserId);
+      const targetUser = await models.User.findById(targetUserId);
+      const io = getIo?.();
+
+      await logActivity(models, {
+        projectId: project.id,
+        userId: req.user.id,
+        action: 'member_approved',
+        detail: `Approved ${targetUser?.name || `user #${targetUserId}`} to join the project`,
+        io
+      });
+      if (io) {
+        io.to(`project:${project.id}`).emit('member:updated', {
+          projectId: project.id,
+          userId: targetUserId,
+          status: 'approved'
+        });
+      }
+
+      res.status(200).json({
+        id: targetUser?.id ?? targetUserId,
+        userId: targetUserId,
+        name: targetUser?.name ?? 'Unknown',
+        email: targetUser?.email ?? '',
+        role: approved.role,
+        status: approved.status || 'approved',
+        joinedAt: approved.joinedAt
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // DELETE /api/v1/projects/:id/members/:userId (Owner only: reject pending or remove member)
+  router.delete('/:id/members/:userId', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { project, isOwner } = await requireProjectMember(models, req.params.id, req.user.id);
+      if (!isOwner) {
+        throw createError(403, 'FORBIDDEN', 'Only the project owner can reject or remove members');
+      }
+      const targetUserId = Number(req.params.userId);
+      if (targetUserId === project.ownerId) {
+        throw createError(400, 'VALIDATION_ERROR', 'Project owner cannot be removed');
+      }
+      const existing = await models.ProjectMember.findOne(project.id, targetUserId);
+      if (!existing) {
+        throw createError(404, 'MEMBER_NOT_FOUND', 'Member not found');
+      }
+
+      const wasPending = existing.status === 'pending';
+      await models.ProjectMember.remove(project.id, targetUserId);
+      const targetUser = await models.User.findById(targetUserId);
+      const io = getIo?.();
+
+      await logActivity(models, {
+        projectId: project.id,
+        userId: req.user.id,
+        action: wasPending ? 'member_rejected' : 'member_removed',
+        detail: wasPending
+          ? `Rejected join request from ${targetUser?.name || `user #${targetUserId}`}`
+          : `Removed ${targetUser?.name || `user #${targetUserId}`} from the project`,
+        io
+      });
+      if (io) {
+        io.to(`project:${project.id}`).emit('member:updated', {
+          projectId: project.id,
+          userId: targetUserId,
+          status: 'removed'
+        });
+      }
+
+      res.status(204).send();
     } catch (err) {
       next(err);
     }
@@ -417,16 +529,24 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
   router.post('/:id/tasks', async (req, res, next) => {
     try {
       const models = getModels();
-      const { project } = await requireProjectMember(models, req.params.id, req.user.id);
+      const { project, isOwner } = await requireProjectMember(models, req.params.id, req.user.id);
       const input = validateTaskInput(req.body, { partial: false });
+
+      if (input.status === 'done' && !isOwner) {
+        throw createError(
+          403,
+          'OWNER_APPROVAL_REQUIRED',
+          'Only the project owner can verify and mark tasks as Done. Place the task in Review for owner approval.'
+        );
+      }
 
       if (input.assigneeId !== null) {
         const assigneeMember = await models.ProjectMember.findOne(project.id, input.assigneeId);
-        if (!assigneeMember) {
+        if (!assigneeMember || assigneeMember.status === 'pending') {
           throw createError(
             400,
             'VALIDATION_ERROR',
-            'Assignee must be a member of this project'
+            'Assignee must be an approved member of this project'
           );
         }
       }
@@ -511,7 +631,7 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
       const { project } = await requireProjectMember(models, req.params.id, req.user.id);
 
       const [memberships, tasks, activities] = await Promise.all([
-        models.ProjectMember.findByProject(project.id),
+        models.ProjectMember.findApprovedByProject(project.id),
         models.Task.findByProject(project.id),
         models.ActivityLog.findAllByProject(project.id)
       ]);

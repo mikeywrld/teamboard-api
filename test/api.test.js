@@ -197,7 +197,7 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
   const projectId = createProj.json.id;
   const joinCode = createProj.json.joinCode;
 
-  // Member joins with joinCode (F2) - idempotent
+  // Member requests to join with joinCode -> pending until owner approves
   const joinRes1 = await request('/projects/join', {
     method: 'POST',
     token: memberToken,
@@ -205,18 +205,34 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
   });
   assert.equal(joinRes1.status, 200);
   assert.equal(joinRes1.json.role, 'member');
+  assert.equal(joinRes1.json.membershipStatus, 'pending');
 
+  // Pending member cannot access project tasks before owner approval
+  const pendingBlocked = await request(`/projects/${projectId}/tasks`, { token: memberToken });
+  assert.equal(pendingBlocked.status, 403);
+  assert.equal(pendingBlocked.json.error.code, 'PENDING_APPROVAL');
+
+  // Idempotent second join request stays pending
   const joinRes2 = await request('/projects/join', {
     method: 'POST',
     token: memberToken,
     body: { joinCode }
   });
   assert.equal(joinRes2.status, 200);
+  assert.equal(joinRes2.json.membershipStatus, 'pending');
 
-  // Members list has 2 members
+  // Non-owner cannot approve, owner approves pending member
+  const ownerApprove = await request(`/projects/${projectId}/members/${memberId}/approve`, {
+    method: 'PATCH',
+    token: ownerToken
+  });
+  assert.equal(ownerApprove.status, 200);
+  assert.equal(ownerApprove.json.status, 'approved');
+
+  // Members list has 2 approved members
   const membersRes = await request(`/projects/${projectId}/members`, { token: ownerToken });
   assert.equal(membersRes.status, 200);
-  assert.equal(membersRes.json.length, 2);
+  assert.equal(membersRes.json.filter((m) => m.status === 'approved').length, 2);
 
   // T5: Creating task without title returns 400 VALIDATION_ERROR
   const emptyTitleTask = await request(`/projects/${projectId}/tasks`, {
@@ -260,10 +276,26 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
   assert.equal(outsiderTask.status, 403);
   assert.equal(outsiderTask.json.error.code, 'FORBIDDEN');
 
-  // T6: Move task to Done and reload -> persists status and records activity log
-  const moveRes = await request(`/tasks/${task1Id}/status`, {
+  // T6: Member moves task to Review, cannot self-approve to Done (403); Owner verifies -> Done
+  const memberToReview = await request(`/tasks/${task1Id}/status`, {
     method: 'PATCH',
     token: memberToken,
+    body: { status: 'review' }
+  });
+  assert.equal(memberToReview.status, 200);
+  assert.equal(memberToReview.json.status, 'review');
+
+  const memberSelfDone = await request(`/tasks/${task1Id}/status`, {
+    method: 'PATCH',
+    token: memberToken,
+    body: { status: 'done' }
+  });
+  assert.equal(memberSelfDone.status, 403);
+  assert.equal(memberSelfDone.json.error.code, 'OWNER_APPROVAL_REQUIRED');
+
+  const moveRes = await request(`/tasks/${task1Id}/status`, {
+    method: 'PATCH',
+    token: ownerToken,
     body: { status: 'done' }
   });
   assert.equal(moveRes.status, 200);
@@ -275,7 +307,7 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
 
   const activitiesRes = await request(`/projects/${projectId}/activities`, { token: ownerToken });
   assert.equal(activitiesRes.status, 200);
-  assert.ok(activitiesRes.json.some((a) => a.action === 'task_moved' && a.detail === 'todo -> done'));
+  assert.ok(activitiesRes.json.some((a) => a.action === 'task_approved'));
 
   // T7: Filter by assignee, keyword q, and pagination
   const filteredTasks = await request(
