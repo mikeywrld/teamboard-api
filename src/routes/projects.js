@@ -34,7 +34,10 @@ function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function serializeTask(task, { assignee = null, creator = null, commentCount = 0 } = {}) {
+export function serializeTask(
+  task,
+  { assignee = null, creator = null, commentCount = 0, attachmentCount = 0 } = {}
+) {
   return {
     id: task.id,
     projectId: task.projectId,
@@ -48,11 +51,14 @@ export function serializeTask(task, { assignee = null, creator = null, commentCo
     assignee: assignee
       ? { id: assignee.id, name: assignee.name, email: assignee.email }
       : null,
+    labels: Array.isArray(task.labels) ? task.labels : [],
+    subtasks: Array.isArray(task.subtasks) ? task.subtasks : [],
     createdBy: task.createdBy,
     creator: creator
       ? { id: creator.id, name: creator.name, email: creator.email }
       : null,
     commentCount: Number(commentCount || 0),
+    attachmentCount: Number(attachmentCount || 0),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt
   };
@@ -66,9 +72,10 @@ export async function hydrateTasks(models, tasks = []) {
   ];
   const taskIds = tasks.map((t) => t.id);
 
-  const [users, comments] = await Promise.all([
+  const [users, comments, attachmentCounts] = await Promise.all([
     models.User.findByIds(userIds),
-    models.Comment.findByTaskIds(taskIds)
+    models.Comment.findByTaskIds(taskIds),
+    models.Attachment ? models.Attachment.countByTaskIds(taskIds) : Promise.resolve(new Map())
   ]);
 
   const userMap = new Map(users.map((u) => [u.id, u]));
@@ -81,7 +88,8 @@ export async function hydrateTasks(models, tasks = []) {
     serializeTask(t, {
       assignee: t.assigneeId ? userMap.get(t.assigneeId) || null : null,
       creator: userMap.get(t.createdBy) || null,
-      commentCount: commentCounts.get(t.id) || 0
+      commentCount: commentCounts.get(t.id) || 0,
+      attachmentCount: attachmentCounts.get(t.id) || 0
     })
   );
 }
@@ -292,6 +300,48 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
     }
   });
 
+  // PUT /api/v1/projects/:id (Owner only: update name & description)
+  router.put('/:id', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { project, isOwner } = await requireProjectMember(models, req.params.id, req.user.id);
+      if (!isOwner) {
+        throw createError(403, 'FORBIDDEN', 'Only the project owner can edit project settings');
+      }
+      const { name, description } = validateProjectInput(req.body);
+      const updatedDoc = await models.Project.updateById(project.id, { name, description });
+      const doc = updatedDoc?.value ?? updatedDoc ?? { ...project, name, description };
+      const io = getIo?.();
+
+      await logActivity(models, {
+        projectId: project.id,
+        userId: req.user.id,
+        action: 'project_updated',
+        detail: `Updated project settings ("${doc.name}")`,
+        io
+      });
+      if (io) {
+        io.to(`project:${project.id}`).emit('project:updated', {
+          id: doc.id,
+          name: doc.name,
+          description: doc.description
+        });
+      }
+
+      res.status(200).json({
+        id: doc.id,
+        name: doc.name,
+        description: doc.description,
+        joinCode: doc.joinCode,
+        ownerId: doc.ownerId,
+        role: 'owner',
+        createdAt: doc.createdAt
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // DELETE /api/v1/projects/:id
   router.delete('/:id', async (req, res, next) => {
     try {
@@ -306,6 +356,9 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
 
       if (taskIds.length > 0) {
         await models.Comment.deleteByTaskIds(taskIds);
+      }
+      if (models.Attachment) {
+        await models.Attachment.deleteByProject(project.id);
       }
       await models.ActivityLog.deleteByProject(project.id);
       await models.Task.deleteByProject(project.id);
@@ -476,9 +529,13 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
         }
       }
 
+      if (req.query.label && String(req.query.label).trim()) {
+        filter.labels = String(req.query.label).trim();
+      }
+
       if (req.query.q && String(req.query.q).trim()) {
         const regex = new RegExp(escapeRegex(String(req.query.q).trim()), 'i');
-        filter.$or = [{ title: regex }, { description: regex }];
+        filter.$or = [{ title: regex }, { description: regex }, { labels: regex }];
       }
 
       const sortParam = String(req.query.sort || '-created-at').toLowerCase();
@@ -559,6 +616,8 @@ export function createProjectsRouter({ getModels, authMiddleware, getIo }) {
         priority: input.priority || 'medium',
         dueDate: input.dueDate,
         assigneeId: input.assigneeId,
+        labels: input.labels || [],
+        subtasks: input.subtasks || [],
         createdBy: req.user.id,
         createdAt: new Date(),
         updatedAt: new Date()

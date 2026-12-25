@@ -3,6 +3,7 @@ import { createProjectCollection } from './project.js';
 import { createProjectMemberCollection } from './projectMember.js';
 import { createTaskCollection } from './task.js';
 import { createCommentCollection } from './comment.js';
+import { createAttachmentCollection } from './attachment.js';
 import { createActivityLogCollection } from './activityLog.js';
 
 export function initModels(db) {
@@ -24,6 +25,7 @@ export function initModels(db) {
   const ProjectMember = createProjectMemberCollection(db);
   const Task = createTaskCollection(db, getNextId);
   const Comment = createCommentCollection(db, getNextId);
+  const Attachment = createAttachmentCollection(db, getNextId);
   const ActivityLog = createActivityLogCollection(db, getNextId);
 
   async function ensureIndexes() {
@@ -33,6 +35,7 @@ export function initModels(db) {
       ProjectMember.ensureIndexes(),
       Task.ensureIndexes(),
       Comment.ensureIndexes(),
+      Attachment.ensureIndexes(),
       ActivityLog.ensureIndexes()
     ]);
   }
@@ -48,6 +51,7 @@ export function initModels(db) {
     ProjectMember,
     Task,
     Comment,
+    Attachment,
     ActivityLog,
     ensureIndexes,
     resetCounters

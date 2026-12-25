@@ -344,14 +344,54 @@ test('Full TeamBoard REST API v1 contract & Test Plan T1-T9', async (t) => {
   assert.match(csvRes.headers.get('content-type'), /text\/csv/);
   assert.match(csvRes.text, /Minh Member/);
 
-  // PUT /tasks/:id & DELETE /tasks/:id
+  // PUT /tasks/:id (with labels & subtasks) + Attachments upload/list/delete + PUT /projects/:id
   const updateRes = await request(`/tasks/${task2Res.json.id}`, {
     method: 'PUT',
     token: ownerToken,
-    body: { title: 'Write Complete API Docs', priority: 'high' }
+    body: {
+      title: 'Write Complete API Docs',
+      priority: 'high',
+      labels: ['Docs', 'Backend'],
+      subtasks: [
+        { id: 's1', text: 'Document auth routes', done: true },
+        { id: 's2', text: 'Document attachments', done: false }
+      ]
+    }
   });
   assert.equal(updateRes.status, 200);
   assert.equal(updateRes.json.title, 'Write Complete API Docs');
+  assert.deepEqual(updateRes.json.labels, ['Docs', 'Backend']);
+  assert.equal(updateRes.json.subtasks.length, 2);
+
+  const uploadAtt = await request(`/tasks/${task2Res.json.id}/attachments`, {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      filename: 'spec-proof.png',
+      mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    }
+  });
+  assert.equal(uploadAtt.status, 201);
+  assert.equal(uploadAtt.json.filename, 'spec-proof.png');
+
+  const listAtt = await request(`/tasks/${task2Res.json.id}/attachments`, { token: memberToken });
+  assert.equal(listAtt.status, 200);
+  assert.equal(listAtt.json.length, 1);
+
+  const delAtt = await request(`/tasks/${task2Res.json.id}/attachments/${uploadAtt.json.id}`, {
+    method: 'DELETE',
+    token: ownerToken
+  });
+  assert.equal(delAtt.status, 204);
+
+  const editProj = await request(`/projects/${projectId}`, {
+    method: 'PUT',
+    token: ownerToken,
+    body: { name: 'TeamBoard Sprint 1', description: 'Updated description' }
+  });
+  assert.equal(editProj.status, 200);
+  assert.equal(editProj.json.description, 'Updated description');
 
   const delTaskRes = await request(`/tasks/${task2Res.json.id}`, {
     method: 'DELETE',

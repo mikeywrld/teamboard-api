@@ -32,6 +32,13 @@ export function createProjectCollection(db, getNextId) {
       await collection.insertOne(doc);
       return doc;
     },
+    async updateById(id, { name, description }) {
+      return collection.findOneAndUpdate(
+        { id: Number(id) },
+        { $set: { name, description: description ?? null, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      );
+    },
     async deleteById(id) {
       return collection.deleteOne({ id: Number(id) });
     },

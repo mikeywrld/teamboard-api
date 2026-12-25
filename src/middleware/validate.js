@@ -116,5 +116,89 @@ export function validateTaskInput(body = {}, { partial = false } = {}) {
     result.assigneeId = null;
   }
 
+  if (body.labels !== undefined) {
+    if (!Array.isArray(body.labels)) {
+      throw createError(400, 'VALIDATION_ERROR', 'labels must be an array of strings');
+    }
+    const cleanLabels = [
+      ...new Set(
+        body.labels
+          .map((l) => String(l || '').trim())
+          .filter((l) => l.length > 0 && l.length <= 24)
+      )
+    ].slice(0, 8);
+    result.labels = cleanLabels;
+  } else if (!partial) {
+    result.labels = [];
+  }
+
+  if (body.subtasks !== undefined) {
+    if (!Array.isArray(body.subtasks)) {
+      throw createError(400, 'VALIDATION_ERROR', 'subtasks must be an array');
+    }
+    const cleanSubtasks = body.subtasks
+      .slice(0, 30)
+      .map((item, idx) => {
+        const text = typeof item?.text === 'string' ? item.text.trim() : '';
+        if (!text || text.length > 160) return null;
+        return {
+          id: String(item?.id || `st-${Date.now()}-${idx}`),
+          text,
+          done: Boolean(item?.done)
+        };
+      })
+      .filter(Boolean);
+    result.subtasks = cleanSubtasks;
+  } else if (!partial) {
+    result.subtasks = [];
+  }
+
   return result;
+}
+
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+]);
+
+const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB
+
+export function validateAttachmentInput(body = {}) {
+  const filename = typeof body.filename === 'string' ? body.filename.trim() : '';
+  const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+  const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+
+  if (!filename || filename.length > 180) {
+    throw createError(400, 'VALIDATION_ERROR', 'filename is required (1-180 characters)');
+  }
+  if (!mimeType || !ALLOWED_ATTACHMENT_MIMES.has(mimeType)) {
+    throw createError(
+      400,
+      'VALIDATION_ERROR',
+      'Unsupported file type. Allowed: PNG, JPG, GIF, WebP, PDF, DOCX, XLSX, PPTX, CSV, TXT, ZIP.'
+    );
+  }
+  if (!dataUrl.startsWith('data:') || !dataUrl.includes(';base64,')) {
+    throw createError(400, 'VALIDATION_ERROR', 'dataUrl must be a valid base64 data URI');
+  }
+  const base64Part = dataUrl.slice(dataUrl.indexOf(';base64,') + 8);
+  const approxBytes = Math.floor((base64Part.length * 3) / 4);
+  if (approxBytes <= 0 || approxBytes > MAX_ATTACHMENT_BYTES) {
+    throw createError(400, 'VALIDATION_ERROR', 'File size must be under 2 MB');
+  }
+
+  return { filename, mimeType, dataUrl, size: approxBytes };
 }

@@ -73,7 +73,15 @@ export function createApp({
     })
   );
 
-  app.use(express.json({ limit: '32kb' }));
+  // Allow up to 4 MB JSON payloads ONLY on task attachment uploads; keep all other routes capped at 32 KB
+  const attachmentJsonParser = express.json({ limit: '4mb' });
+  const defaultJsonParser = express.json({ limit: '32kb' });
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && /^\/api\/v1\/tasks\/\d+\/attachments\/?$/.test(req.path)) {
+      return attachmentJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   app.get('/', (_req, res) =>
     res.json({ message: 'Hello World from TeamBoard API' })

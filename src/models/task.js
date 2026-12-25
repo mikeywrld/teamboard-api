@@ -37,6 +37,8 @@ export function createTaskCollection(db, getNextId) {
       priority = 'medium',
       dueDate = null,
       assigneeId = null,
+      labels = [],
+      subtasks = [],
       createdBy,
       createdAt = new Date(),
       updatedAt = new Date()
@@ -51,6 +53,8 @@ export function createTaskCollection(db, getNextId) {
         priority,
         dueDate: dueDate || null,
         assigneeId: assigneeId !== null && assigneeId !== undefined ? Number(assigneeId) : null,
+        labels: Array.isArray(labels) ? labels : [],
+        subtasks: Array.isArray(subtasks) ? subtasks : [],
         createdBy: Number(createdBy),
         createdAt,
         updatedAt

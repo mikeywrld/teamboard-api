@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { createError } from '../middleware/errorHandler.js';
 import { requireProjectMember } from '../middleware/auth.js';
-import { validateTaskInput, VALID_STATUSES } from '../middleware/validate.js';
+import {
+  validateTaskInput,
+  validateAttachmentInput,
+  VALID_STATUSES
+} from '../middleware/validate.js';
 import { logActivity } from '../services/activity.js';
 import { hydrateTasks } from './projects.js';
 
@@ -27,11 +31,15 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
     try {
       const models = getModels();
       const { task } = await loadAuthorizedTask(models, req.params.id, req.user.id);
-      const [[serialized], rawComments] = await Promise.all([
+      const [[serialized], rawComments, rawAttachments] = await Promise.all([
         hydrateTasks(models, [task]),
-        models.Comment.findByTask(task.id)
+        models.Comment.findByTask(task.id),
+        models.Attachment ? models.Attachment.findByTask(task.id) : Promise.resolve([])
       ]);
-      const authors = await models.User.findByIds(rawComments.map((c) => c.userId));
+      const authors = await models.User.findByIds([
+        ...rawComments.map((c) => c.userId),
+        ...rawAttachments.map((a) => a.uploaderId)
+      ]);
       const authorMap = new Map(authors.map((u) => [u.id, u]));
 
       const comments = rawComments.map((c) => {
@@ -48,9 +56,26 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
         };
       });
 
+      const attachments = rawAttachments.map((a) => {
+        const uploader = authorMap.get(a.uploaderId);
+        return {
+          id: a.id,
+          taskId: a.taskId,
+          filename: a.filename,
+          mimeType: a.mimeType,
+          size: a.size,
+          dataUrl: a.dataUrl,
+          uploader: uploader
+            ? { id: uploader.id, name: uploader.name, email: uploader.email }
+            : { id: a.uploaderId, name: 'Member', email: '' },
+          createdAt: a.createdAt
+        };
+      });
+
       res.status(200).json({
         ...serialized,
-        comments
+        comments,
+        attachments
       });
     } catch (err) {
       next(err);
@@ -88,10 +113,26 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
 
       const changedFields = [];
       const patch = {};
-      for (const key of ['title', 'description', 'priority', 'dueDate', 'assigneeId', 'status']) {
-        if (updates[key] !== undefined && updates[key] !== task[key]) {
-          changedFields.push(key);
-          patch[key] = updates[key];
+      for (const key of [
+        'title',
+        'description',
+        'priority',
+        'dueDate',
+        'assigneeId',
+        'status',
+        'labels',
+        'subtasks'
+      ]) {
+        if (updates[key] !== undefined) {
+          const prevVal = task[key];
+          const isDiff =
+            Array.isArray(updates[key]) || Array.isArray(prevVal)
+              ? JSON.stringify(updates[key]) !== JSON.stringify(prevVal || [])
+              : updates[key] !== prevVal;
+          if (isDiff) {
+            changedFields.push(key);
+            patch[key] = updates[key];
+          }
         }
       }
 
@@ -184,6 +225,9 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
       const taskTitle = task.title;
 
       await models.Comment.deleteByTask(taskId);
+      if (models.Attachment) {
+        await models.Attachment.deleteByTask(taskId);
+      }
       await models.ActivityLog.clearTaskRef(taskId);
       await models.Task.deleteById(taskId);
 
@@ -198,6 +242,112 @@ export function createTasksRouter({ getModels, authMiddleware, getIo }) {
       const io = getIo?.();
       if (io) {
         io.to(`project:${projectId}`).emit('task:deleted', { id: taskId, projectId });
+      }
+
+      res.status(204).send();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // GET /api/v1/tasks/:id/attachments
+  router.get('/:id/attachments', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { task } = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const raw = await models.Attachment.findByTask(task.id);
+      const uploaders = await models.User.findByIds(raw.map((a) => a.uploaderId));
+      const uploaderMap = new Map(uploaders.map((u) => [u.id, u]));
+
+      res.status(200).json(
+        raw.map((a) => {
+          const u = uploaderMap.get(a.uploaderId);
+          return {
+            id: a.id,
+            taskId: a.taskId,
+            filename: a.filename,
+            mimeType: a.mimeType,
+            size: a.size,
+            dataUrl: a.dataUrl,
+            uploader: u ? { id: u.id, name: u.name, email: u.email } : { id: a.uploaderId, name: 'Member', email: '' },
+            createdAt: a.createdAt
+          };
+        })
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/v1/tasks/:id/attachments
+  router.post('/:id/attachments', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { task } = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const input = validateAttachmentInput(req.body);
+
+      const created = await models.Attachment.create({
+        taskId: task.id,
+        projectId: task.projectId,
+        uploaderId: req.user.id,
+        filename: input.filename,
+        mimeType: input.mimeType,
+        size: input.size,
+        dataUrl: input.dataUrl,
+        createdAt: new Date()
+      });
+
+      const io = getIo?.();
+      await logActivity(models, {
+        projectId: task.projectId,
+        userId: req.user.id,
+        taskId: task.id,
+        action: 'attachment_added',
+        detail: `Attached "${created.filename}" to "${task.title}"`,
+        io
+      });
+      if (io) {
+        io.to(`project:${task.projectId}`).emit('task:updated', { id: task.id, projectId: task.projectId });
+      }
+
+      res.status(201).json({
+        id: created.id,
+        taskId: created.taskId,
+        filename: created.filename,
+        mimeType: created.mimeType,
+        size: created.size,
+        dataUrl: created.dataUrl,
+        uploader: { id: req.user.id, name: req.user.name, email: req.user.email },
+        createdAt: created.createdAt
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // DELETE /api/v1/tasks/:id/attachments/:attachmentId
+  router.delete('/:id/attachments/:attachmentId', async (req, res, next) => {
+    try {
+      const models = getModels();
+      const { task } = await loadAuthorizedTask(models, req.params.id, req.user.id);
+      const attId = Number(req.params.attachmentId);
+      const existing = await models.Attachment.findById(attId);
+      if (!existing || existing.taskId !== task.id) {
+        throw createError(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found');
+      }
+
+      await models.Attachment.deleteById(attId);
+      const io = getIo?.();
+      await logActivity(models, {
+        projectId: task.projectId,
+        userId: req.user.id,
+        taskId: task.id,
+        action: 'attachment_deleted',
+        detail: `Removed attachment "${existing.filename}"`,
+        io
+      });
+      if (io) {
+        io.to(`project:${task.projectId}`).emit('task:updated', { id: task.id, projectId: task.projectId });
       }
 
       res.status(204).send();

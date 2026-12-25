@@ -83,6 +83,16 @@ const ENDPOINTS = [
   },
   {
     group: 'Projects',
+    method: 'PUT',
+    path: '/api/v1/projects/:id',
+    auth: 'Bearer JWT (Owner)',
+    status: 200,
+    summary: 'Owner updates project name and description',
+    requestExample: { name: 'CampusFood v2', description: 'Updated scope' },
+    responseExample: { id: 1, name: 'CampusFood v2', description: 'Updated scope', role: 'owner' }
+  },
+  {
+    group: 'Projects',
     method: 'DELETE',
     path: '/api/v1/projects/:id',
     auth: 'Bearer JWT (Owner)',
@@ -130,6 +140,36 @@ const ENDPOINTS = [
     summary: 'List tasks with ?status=&assignee=&priority=&q=&sort=&page=&per-page=',
     requestExample: null,
     responseExample: { items: [{ id: 1, title: 'Design MongoDB Collections', status: 'done', priority: 'high', dueDate: '2026-11-22', dueAlert: 'completed' }], page: 1, perPage: 20, total: 7, totalPages: 1 }
+  },
+  {
+    group: 'Tasks',
+    method: 'GET',
+    path: '/api/v1/tasks/:id/attachments',
+    auth: 'Bearer JWT (Member)',
+    status: 200,
+    summary: 'List file & image attachments on a task',
+    requestExample: null,
+    responseExample: [{ id: 1, filename: 'mockup.png', mimeType: 'image/png', size: 12450, dataUrl: 'data:image/png;base64,...' }]
+  },
+  {
+    group: 'Tasks',
+    method: 'POST',
+    path: '/api/v1/tasks/:id/attachments',
+    auth: 'Bearer JWT (Member)',
+    status: 201,
+    summary: 'Upload an image or document attachment (up to 2 MB) to a task',
+    requestExample: { filename: 'ui-proof.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,...' },
+    responseExample: { id: 1, filename: 'ui-proof.png', mimeType: 'image/png', size: 12450 }
+  },
+  {
+    group: 'Tasks',
+    method: 'DELETE',
+    path: '/api/v1/tasks/:id/attachments/:attachmentId',
+    auth: 'Bearer JWT (Member)',
+    status: 204,
+    summary: 'Delete an attachment from a task',
+    requestExample: null,
+    responseExample: null
   },
   {
     group: 'Tasks',
